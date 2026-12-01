@@ -169,170 +169,198 @@ class _LoginScreenState extends State<LoginScreen> {
             stops: const [0, 0.7],
           ),
         ),
+        // O rodapé (botão "?" e versão) fica no fluxo da página: no fim da tela
+        // quando sobra espaço e logo abaixo do cartão quando não sobra (erro de
+        // login, janela baixa, teclado aberto) — nunca por cima do formulário.
         child: SafeArea(
-          child: Stack(
-            children: [
-              Center(
-                child: SingleChildScrollView(
-                  padding: EdgeInsets.fromLTRB(20, 40, 20, largo ? 40 : 24),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 400),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        AkronLogo.completa(altura: largo ? 172 : 136),
-                        const SizedBox(height: 14),
-                        Text(
-                          'Visão de ponta a ponta para sua operação',
-                          textAlign: TextAlign.center,
-                          style: textos.bodyMedium?.copyWith(
-                            color: c.textoSuave,
-                            letterSpacing: 0.3,
-                          ),
-                        ),
-                        const SizedBox(height: 26),
-                        SectionCard(
-                          margin: EdgeInsets.zero,
-                          padding: const EdgeInsets.fromLTRB(26, 26, 26, 22),
-                          child: Form(
-                            key: _formKey,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Semantics(
-                                  header: true,
-                                  child: Text(
-                                    'Entrar no ÁKRON',
-                                    textAlign: TextAlign.center,
-                                    style: textos.titleLarge,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  'Acompanhe os seus estoques.',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: c.textoSuave,
-                                    fontSize: 13.5,
-                                  ),
-                                ),
-                                const SizedBox(height: 20),
-                                FeedbackBox.aviso(_aviso),
-                                if (_erro != null) FeedbackBox.erros([_erro!]),
-                                _Rotulo('Usuário', c.textoSuave),
-                                Semantics(
-                                  label: 'Usuário',
-                                  child: TextFormField(
-                                    controller: _loginCtrl,
-                                    maxLength: 50,
-                                    decoration: const InputDecoration(
-                                      hintText: 'usuario.nome',
-                                      counterText: '',
-                                    ),
-                                    textInputAction: TextInputAction.next,
-                                    autofillHints: const [
-                                      AutofillHints.username,
-                                    ],
-                                    autocorrect: false,
-                                    validator: (v) =>
-                                        (v == null || v.trim().isEmpty)
-                                        ? 'Informe o usuário.'
-                                        : null,
-                                  ),
-                                ),
-                                const SizedBox(height: 16),
-                                _Rotulo('Senha', c.textoSuave),
-                                Semantics(
-                                  label: 'Senha',
-                                  child: TextFormField(
-                                    controller: _senhaCtrl,
-                                    obscureText: !_senhaVisivel,
-                                    maxLength: 128,
-                                    autofillHints: const [
-                                      AutofillHints.password,
-                                    ],
-                                    decoration: InputDecoration(
-                                      hintText: '••••••••',
-                                      counterText: '',
-                                      suffixIcon: IconButton(
-                                        tooltip: _senhaVisivel
-                                            ? 'Ocultar senha'
-                                            : 'Mostrar senha',
-                                        icon: Icon(
-                                          _senhaVisivel
-                                              ? Icons.visibility_off_outlined
-                                              : Icons.visibility_outlined,
-                                          size: 20,
-                                        ),
-                                        onPressed: () => setState(
-                                          () => _senhaVisivel = !_senhaVisivel,
-                                        ),
+          child: LayoutBuilder(
+            builder: (context, area) => SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: area.maxHeight),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const SizedBox.shrink(),
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(20, 40, 20, largo ? 24 : 16),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 400),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            AkronLogo.completa(altura: largo ? 172 : 136),
+                            const SizedBox(height: 14),
+                            Text(
+                              'Visão de ponta a ponta para sua operação',
+                              textAlign: TextAlign.center,
+                              style: textos.bodyMedium?.copyWith(
+                                color: c.textoSuave,
+                                letterSpacing: 0.3,
+                              ),
+                            ),
+                            const SizedBox(height: 26),
+                            SectionCard(
+                              margin: EdgeInsets.zero,
+                              padding: const EdgeInsets.fromLTRB(
+                                26,
+                                26,
+                                26,
+                                22,
+                              ),
+                              child: Form(
+                                key: _formKey,
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Semantics(
+                                      header: true,
+                                      child: Text(
+                                        'Entrar no ÁKRON',
+                                        textAlign: TextAlign.center,
+                                        style: textos.titleLarge,
                                       ),
                                     ),
-                                    onFieldSubmitted: (_) => _entrar(),
-                                    validator: (v) => (v == null || v.isEmpty)
-                                        ? 'Informe a senha.'
-                                        : null,
-                                  ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      'Acompanhe os seus estoques.',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: c.textoSuave,
+                                        fontSize: 13.5,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 20),
+                                    FeedbackBox.aviso(_aviso),
+                                    if (_erro != null)
+                                      FeedbackBox.erros([_erro!]),
+                                    _Rotulo('Usuário', c.textoSuave),
+                                    Semantics(
+                                      label: 'Usuário',
+                                      child: TextFormField(
+                                        controller: _loginCtrl,
+                                        maxLength: 50,
+                                        decoration: const InputDecoration(
+                                          hintText: 'usuario.nome',
+                                          counterText: '',
+                                        ),
+                                        textInputAction: TextInputAction.next,
+                                        autofillHints: const [
+                                          AutofillHints.username,
+                                        ],
+                                        autocorrect: false,
+                                        validator: (v) =>
+                                            (v == null || v.trim().isEmpty)
+                                            ? 'Informe o usuário.'
+                                            : null,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 16),
+                                    _Rotulo('Senha', c.textoSuave),
+                                    Semantics(
+                                      label: 'Senha',
+                                      child: TextFormField(
+                                        controller: _senhaCtrl,
+                                        obscureText: !_senhaVisivel,
+                                        maxLength: 128,
+                                        autofillHints: const [
+                                          AutofillHints.password,
+                                        ],
+                                        decoration: InputDecoration(
+                                          hintText: '••••••••',
+                                          counterText: '',
+                                          suffixIcon: IconButton(
+                                            tooltip: _senhaVisivel
+                                                ? 'Ocultar senha'
+                                                : 'Mostrar senha',
+                                            icon: Icon(
+                                              _senhaVisivel
+                                                  ? Icons
+                                                        .visibility_off_outlined
+                                                  : Icons.visibility_outlined,
+                                              size: 20,
+                                            ),
+                                            onPressed: () => setState(
+                                              () => _senhaVisivel =
+                                                  !_senhaVisivel,
+                                            ),
+                                          ),
+                                        ),
+                                        onFieldSubmitted: (_) => _entrar(),
+                                        validator: (v) =>
+                                            (v == null || v.isEmpty)
+                                            ? 'Informe a senha.'
+                                            : null,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 22),
+                                    BotaoPrincipal(
+                                      texto: 'Entrar',
+                                      ocupado: _carregando,
+                                      aoPressionar: _entrar,
+                                    ),
+                                    const SizedBox(height: 16),
+                                    Text(
+                                      'Acesso restrito a usuários autorizados.',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: c.textoFraco,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                const SizedBox(height: 22),
-                                BotaoPrincipal(
-                                  texto: 'Entrar',
-                                  ocupado: _carregando,
-                                  aoPressionar: _entrar,
-                                ),
-                                const SizedBox(height: 16),
-                                Text(
-                                  'Acesso restrito a usuários autorizados.',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    color: c.textoFraco,
-                                  ),
-                                ),
-                              ],
+                              ),
                             ),
-                          ),
+                            const SizedBox(height: 12),
+                            const ConexaoServidor(),
+                            if (!largo) ...[
+                              const SizedBox(height: 22),
+                              infoSistema,
+                            ],
+                          ],
                         ),
-                        const SizedBox(height: 12),
-                        const ConexaoServidor(),
-                        if (!largo) ...[
-                          const SizedBox(height: 22),
-                          infoSistema,
-                          const SizedBox(height: 56),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              if (largo) Positioned(right: 28, bottom: 22, child: infoSistema),
-              Positioned(
-                left: 16,
-                bottom: 16,
-                child: Tooltip(
-                  message: 'Sobre o ÁKRON',
-                  child: OutlinedButton(
-                    onPressed: _mostrarAjuda,
-                    style: OutlinedButton.styleFrom(
-                      shape: const CircleBorder(),
-                      minimumSize: const Size(42, 42),
-                      padding: EdgeInsets.zero,
-                      backgroundColor: c.fundoCard,
-                    ),
-                    child: Text(
-                      '?',
-                      semanticsLabel: 'Sobre o ÁKRON',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 16,
-                        color: c.texto,
                       ),
                     ),
-                  ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 28, 16),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Tooltip(
+                            message: 'Sobre o ÁKRON',
+                            child: OutlinedButton(
+                              onPressed: _mostrarAjuda,
+                              style: OutlinedButton.styleFrom(
+                                shape: const CircleBorder(),
+                                minimumSize: const Size(42, 42),
+                                padding: EdgeInsets.zero,
+                                backgroundColor: c.fundoCard,
+                              ),
+                              child: Text(
+                                '?',
+                                semanticsLabel: 'Sobre o ÁKRON',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 16,
+                                  color: c.texto,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const Spacer(),
+                          if (largo)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: infoSistema,
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ],
+            ),
           ),
         ),
       ),

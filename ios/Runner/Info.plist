@@ -54,6 +54,10 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<!-- Foto do perfil (Configurações pessoais): escolher uma imagem da galeria.
+	     Sem esta descrição o iOS encerra o app ao pedir acesso às fotos. -->
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>O ÁKRON usa a galeria para você escolher a foto do seu perfil.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UILaunchStoryboardName</key>

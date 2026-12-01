@@ -4,12 +4,13 @@
 
 <h1 align="center">ÁKRON — aplicativo</h1>
 
-<p align="center"><em>Sistema de Monitoramento Industrial · Flutter</em></p>
+<p align="center"><em>Monitoramento Ambiental de Estoques · Flutter</em></p>
 
-Aplicativo em **Flutter** (Android, iOS, web e desktop) do sistema ÁKRON: painel, gráficos de
-sensores em tempo real, alertas, relatórios e gestão de sensores e usuários — com **tema claro e
-escuro**. Ele conversa com o sistema web em PHP/MySQL (repositório
-[`tcc`](https://github.com/Nananilda/tcc)) por meio de uma API JSON.
+Aplicativo em **Flutter** (Android, iOS, web e desktop) do sistema ÁKRON: painel, monitoramento
+dos sensores, alertas, relatórios, estoques, sensores, usuários e configurações pessoais — com
+**tema claro e escuro**. Ele usa a mesma base de dados do **sistema web** (pasta `public_html/akron`,
+publicado em `https://athenas.dev.br/akron/`) por meio da API JSON da pasta `akron/api`, e segue as
+mesmas telas, regras e textos da versão 4.0 do web.
 
 ![Painel do aplicativo nos temas claro e escuro](docs/capturas/desktop/04-painel.png)
 
@@ -33,25 +34,31 @@ escuro**. Ele conversa com o sistema web em PHP/MySQL (repositório
 
 ## Telas
 
-Cada imagem mostra o **tema claro** (esquerda) e o **tema escuro** (direita). Há também as
-versões de celular em [`docs/capturas/celular`](docs/capturas/celular).
+Cada imagem mostra o **tema claro** (esquerda) e o **tema escuro** (direita), com os dados de
+demonstração do sistema web. As versões de celular estão em
+[`docs/capturas/celular`](docs/capturas/celular) (mesmos nomes de arquivo).
 
 | Tela | Captura |
 |------|---------|
-| Login (com o status do servidor e o botão de tema) | ![Login](docs/capturas/desktop/01-login.png) |
-| Endereço do servidor (botão "Servidor" do login) | ![Servidor](docs/capturas/desktop/02-login-servidor.png) |
-| Painel | ![Painel](docs/capturas/desktop/04-painel.png) |
-| Gráficos de sensores (atualiza a cada 15 s) | ![Gráficos](docs/capturas/desktop/05-graficos.png) |
-| Alertas (com o botão **Adicionar alerta**, para administradores) | ![Alertas](docs/capturas/desktop/06-alertas.png) |
-| Novo alerta: manual, leitura de teste e limites automáticos (administrador) | ![Novo alerta](docs/capturas/desktop/15-novo-alerta.png) |
-| Relatório de qualidade ambiental | ![Relatórios](docs/capturas/desktop/07-relatorios.png) |
-| Consulta de sensores | ![Consulta](docs/capturas/desktop/08-sensores-consulta.png) |
-| Gestão de sensores (administrador) | ![Gestão de sensores](docs/capturas/desktop/09-sensores-gestao.png) |
-| Gestão de usuários | ![Menu de usuários](docs/capturas/desktop/10-usuarios-menu.png) |
-| Cadastro de usuário | ![Cadastro](docs/capturas/desktop/11-usuarios-cadastro.png) |
-| Editar usuário | ![Editar](docs/capturas/desktop/12-usuarios-editar.png) |
-| Excluir usuário (confirmação em duas etapas) | ![Excluir](docs/capturas/desktop/13-usuarios-excluir.png) |
-| Painel do funcionário (sem as áreas de administração) | ![Funcionário](docs/capturas/desktop/14-painel-funcionario.png) |
+| Login (com o status do servidor e o botão **Servidor**) | ![Login](docs/capturas/desktop/01-login.png) |
+| Endereço do servidor: sistema publicado, XAMPP ou emulador | ![Servidor](docs/capturas/desktop/02-login-servidor.png) |
+| Login recusado | ![Erro de login](docs/capturas/desktop/03-login-erro.png) |
+| Painel: indicadores e módulos de **Monitoramento**, **Gestão** e **Pessoal** | ![Painel](docs/capturas/desktop/04-painel.png) |
+| Monitoramento: leituras atuais e um gráfico por tipo de medição (atualiza a cada 15 s) | ![Monitoramento](docs/capturas/desktop/05-monitoramento.png) |
+| Alertas: filtros, contagem por gravidade, reconhecer/resolver e exportar CSV/PDF | ![Alertas](docs/capturas/desktop/06-alertas.png) |
+| Novo alerta: manual ou registrando uma leitura (administrador) | ![Novo alerta](docs/capturas/desktop/07-novo-alerta.png) |
+| Relatórios: resumo estatístico, gráficos, histórico e exportação CSV/PDF | ![Relatórios](docs/capturas/desktop/08-relatorios.png) |
+| Consulta de sensores (última leitura e comunicação) | ![Consulta](docs/capturas/desktop/09-sensores-consulta.png) |
+| Gestão de sensores (administrador) | ![Gestão de sensores](docs/capturas/desktop/10-sensores-gestao.png) |
+| Detalhes do sensor: identificação, comunicação, limites e histórico | ![Sensor](docs/capturas/desktop/11-sensor-detalhes.png) |
+| Cadastro/edição de sensor com limites ambientais | ![Cadastro de sensor](docs/capturas/desktop/12-sensor-cadastro.png) |
+| Gestão de estoques: condição ambiental, comunicação e situação | ![Estoques](docs/capturas/desktop/13-estoques.png) |
+| Detalhes do estoque | ![Estoque](docs/capturas/desktop/14-estoque-detalhes.png) |
+| Gestão de usuários | ![Usuários](docs/capturas/desktop/15-usuarios.png) |
+| Cadastro de usuário com estoques autorizados | ![Cadastro de usuário](docs/capturas/desktop/16-usuario-cadastro.png) |
+| Desativar usuário (confirmação; a exclusão definitiva fica só no web) | ![Desativar](docs/capturas/desktop/17-usuario-desativar.png) |
+| Configurações pessoais: nome, foto, tema e senha | ![Configurações](docs/capturas/desktop/18-configuracoes.png) |
+| Painel de um usuário comum (sem os módulos de gestão) | ![Usuário comum](docs/capturas/desktop/19-painel-usuario.png) |
 
 ---
 
@@ -60,7 +67,8 @@ versões de celular em [`docs/capturas/celular`](docs/capturas/celular).
 ### Requisitos
 
 - **Flutter com Dart 3.12 ou mais novo** — testado com Flutter 3.47.7
-- O **sistema web em PHP/MySQL** rodando em algum lugar da rede (veja o README do repositório `tcc`)
+- O **sistema web** rodando: o publicado na hospedagem ou uma cópia local no XAMPP
+  (veja `akron/COMO-RODAR-LOCAL.md` no projeto web)
 
 ### Passo a passo
 
@@ -69,60 +77,68 @@ flutter pub get
 flutter run                      # escolha o aparelho/emulador, ou: flutter run -d chrome
 ```
 
-Na primeira abertura, **toque em "Servidor"** na tela de login e informe o endereço da pasta
-`api` do sistema web:
+Por padrão o app usa o **sistema publicado** (`https://athenas.dev.br/akron/api`). Para usar outro
+servidor, toque em **Servidor** na tela de login e escolha um atalho ou digite o endereço da pasta
+`akron/api`:
 
-| Onde o app roda | Endereço da API (exemplo) |
-|-----------------|---------------------------|
-| Emulador Android → PHP no mesmo PC | `http://10.0.2.2/tcc/api` |
-| Celular físico, desktop ou web na mesma rede | `http://192.168.0.10/tcc/api` (IP do PC que roda o PHP) |
-| PHP embutido (`php -S 0.0.0.0:8000` na raiz do projeto web) | `http://IP-DO-PC:8000/api` |
+| Onde o app roda | Endereço da API |
+|-----------------|-----------------|
+| Qualquer aparelho, usando o sistema publicado | `https://athenas.dev.br/akron/api` (atalho **Sistema publicado**) |
+| Navegador ou desktop no mesmo PC do XAMPP | `http://localhost/public_html/akron/api` (atalho **XAMPP neste computador**) |
+| Emulador Android → XAMPP do PC | `http://10.0.2.2/public_html/akron/api` (atalho **Emulador Android**) |
+| Celular físico na mesma rede Wi-Fi | `http://192.168.0.10/public_html/akron/api` (troque pelo IP do PC do XAMPP) |
+| PHP embutido (`php -S 0.0.0.0:8000 router-dev.php` dentro da pasta `akron`) | `http://IP-DO-PC:8000/api` |
 
 O botão **Testar** confirma que o servidor *e o banco de dados* respondem, e **Salvar** guarda o
-endereço no aparelho. (Isso resolve o problema do laboratório, em que o IP do servidor muda a cada aula
-— antes ele ficava fixo no código.)
+endereço no aparelho. Abaixo do login aparece sempre a qual servidor o app está conectado.
 
 Também é possível definir o endereço **na compilação**, sem mexer em código:
 
 ```bash
-flutter run --dart-define=API_BASE_URL=http://192.168.0.10/tcc/api
-flutter build web --release --dart-define=API_BASE_URL=http://192.168.0.10/tcc/api
+flutter run --dart-define=API_BASE_URL=http://192.168.0.10/public_html/akron/api
+flutter build web --release --dart-define=API_BASE_URL=http://192.168.0.10/public_html/akron/api
 ```
 
-Ordem de prioridade: endereço salvo em "Servidor" → `--dart-define` → padrão da plataforma
-(`http://localhost/tcc/api`; no Android, `http://10.0.2.2/tcc/api`).
+Ordem de prioridade: endereço salvo em "Servidor" → `--dart-define` → sistema publicado.
 
-> **Android e iOS:** o servidor do laboratório costuma usar `http://` (sem HTTPS). Por isso o app
-> já vem liberado para HTTP (`usesCleartextTraffic` / `NSAppTransportSecurity`). **Em produção, use
-> HTTPS e remova essas liberações** (veja [Notas por plataforma](#notas-por-plataforma)).
+> **Android e iOS:** o XAMPP usa `http://` (sem HTTPS). Por isso o app já vem liberado para HTTP
+> (`usesCleartextTraffic` / `NSAppTransportSecurity`). O sistema publicado usa HTTPS; se o app for
+> usar só ele, **remova essas liberações** (veja [Notas por plataforma](#notas-por-plataforma)).
 
 ---
 
 ## Como o app se conecta ao banco de dados
 
 ```
- App Flutter ──HTTP/JSON──▶ API PHP (pasta api/ do site) ──PDO──▶ MySQL (banco_tcc)
+ App Flutter ──HTTP/JSON──▶ API PHP (akron/api) ──PDO──▶ MySQL/MariaDB (o mesmo banco do site)
 ```
 
 O aplicativo **nunca fala direto com o MySQL**: quem consulta o banco é o PHP, e o app usa a API
-(`lib/services/api_service.dart`). É o desenho correto por três motivos: a senha do banco não
-fica dentro do aplicativo, as regras (validação, permissões) valem igualmente para o site e para o
-app, e o MySQL não precisa ficar exposto na internet. Por isso a dependência `mysql_client_plus`,
-que existia no `pubspec.yaml` mas não era usada, foi **removida**.
+(`lib/services/api_service.dart`). Assim a senha do banco não fica dentro do aplicativo, as regras
+(validação, permissões, estoques autorizados) valem igualmente para o site e para o app, e o MySQL
+não precisa ficar exposto na internet.
 
-- **Login:** `POST api/login.php` devolve um `token`; o app o envia em todas as chamadas seguintes
-  (`Authorization: Bearer …`). Se o servidor responder 401 (sessão de 2 h vencida, conta
-  inativada, etc.), o app volta ao login com um aviso.
-- **O que faltava:** a versão anterior já chamava a API, mas a pasta `api/` **não existia** no
-  repositório do sistema web, então nada funcionava de verdade. Ela foi criada (e testada — 101
-  verificações) no repositório `tcc`; a lista de endpoints está no README de lá.
-- **Todas as ações** do app gravam no banco de verdade: cadastrar/ativar/desativar sensores,
-  resolver e **criar alertas** (manualmente ou registrando uma leitura que ultrapassa um limite),
-  cadastrar/editar/excluir usuários.
-- **Alertas manuais e automáticos:** o botão *Adicionar alerta* (administrador) abre a tela *Novo alerta*,
-  que cria alertas pela API (`POST alertas.php`, `acao: "criar"`) e registra leituras
-  (`POST leituras.php`) — se o valor passar de um limite, o servidor cria o alerta sozinho. Essa tela
-  exige a versão atual do sistema web (`tcc`), que traz esses dois endpoints e a lista de limites.
+| Arquivo da API | Uso no app |
+|----------------|------------|
+| `status.php` | botão **Testar** e indicador de conexão no login |
+| `login.php` / `logout.php` | entrar e sair (o login devolve um `token`, enviado depois como `Authorization: Bearer …`) |
+| `dashboard.php` | indicadores do painel, leituras atuais e alertas recentes |
+| `leituras.php` | séries do monitoramento (GET) e registro de leitura de teste (POST) |
+| `alertas.php` | lista paginada, contagem, criar, reconhecer, resolver e exportar CSV/PDF |
+| `relatorio.php` | resumo, histórico, alertas do período e exportação CSV/PDF |
+| `sensores.php` / `estoques.php` / `usuarios.php` | consulta, cadastro, edição e desativação |
+| `conta.php` | Configurações pessoais (nome, foto, tema e senha) |
+
+- **Sessão:** se o servidor responder 401 (sessão vencida, conta desativada etc.), o app volta ao
+  login com um aviso.
+- **Permissões:** usuários comuns veem só os estoques autorizados e não têm os módulos de gestão;
+  o servidor confere isso de novo em toda chamada.
+- **Exclusão definitiva** de sensores e usuários continua só no sistema web (como no web, o app
+  desativa e preserva o histórico).
+- **Versão do servidor:** a exportação de alertas (`alertas.php?formato=csv|pdf`) e a escolha de
+  registros por página foram acrescentadas à API junto com esta versão do app. O servidor precisa
+  ter o `akron/api/alertas.php` atualizado; com o antigo, o app mostra "Não foi possível gerar o
+  arquivo." e o restante funciona normalmente.
 - **Erros amigáveis:** servidor fora do ar, endereço errado, resposta inesperada e tempo esgotado
   (12 s) viram mensagens em português, sem travar o app.
 
@@ -130,30 +146,36 @@ que existia no `pubspec.yaml` mas não era usada, foi **removida**.
 
 ## Contas de teste
 
-Criadas pelos scripts SQL do repositório `tcc` (`schema.sql` e `dados_exemplo.sql`).
+No sistema local (XAMPP), depois de importar `akron/sql/schema.sql`:
 
 | Login | Senha | Perfil |
 |-------|-------|--------|
-| `admin` | `Admin@123` | Administrador (acesso total) |
-| `usuario` | `Usuario@123` | Funcionário (consulta) |
-| `maria.souza` | `Usuario@123` | Funcionário |
-| `joao.silva` | `Usuario@123` | Funcionário — conta **inativa** (o login é recusado) |
+| `admin` | `Admin@123` | Administrador principal |
+
+Com os dados de demonstração (`php sql\demonstracao.php instalar`, na pasta `akron`), que criam
+estoques, sensores, leituras e alertas de exemplo:
+
+| Login | Senha | Perfil |
+|-------|-------|--------|
+| `marina.costa` | `Demo@2026` | Administrador |
+| `ana.souza` | `Demo@2026` | Usuário (estoques autorizados) |
+| `carlos.lima` | `Demo@2026` | Usuário (estoques autorizados) |
+
+No sistema publicado valem as contas cadastradas lá.
 
 ---
 
 ## Tema claro e escuro
 
-- O app **acompanha o modo do aparelho** (claro/escuro) até a pessoa tocar no botão de sol/lua
-  (na barra superior e na tela de login); a partir daí a escolha fica **salva no aparelho**
-  (`shared_preferences`) e vale na próxima abertura.
+- O tema é escolhido em **Configurações pessoais** (Automático, Claro ou Escuro), como no web. A
+  escolha fica **salva na conta** (vale no site e em outros aparelhos) e também no aparelho, para a
+  tela de login já abrir no tema certo. "Automático" acompanha o modo do aparelho.
 - Todas as cores vêm de **uma única fonte**, `lib/theme/cores.dart` (`AkronCores`, uma
   `ThemeExtension`). Os nomes espelham as variáveis CSS do site (`fundoCard` ↔ `--cor-fundo-card`),
-  então site e app têm a mesma paleta, nascida do azul-ardósia da logo.
-- `lib/theme/tema.dart` traduz esses tokens para o Material 3 (campos, botões, tabelas, diálogos…):
-  `AkronTema.claro` e `AkronTema.escuro`.
+  e cada módulo tem a sua cor de destaque, como no web (`lib/navegacao/modulos.dart`).
+- `lib/theme/tema.dart` traduz esses tokens para o Material 3: `AkronTema.claro` e `AkronTema.escuro`.
 - Nas telas, nunca se escreve cor fixa: `final c = context.cores;` → `c.fundoCard`, `c.textoSuave`…
-  Para mudar uma cor da marca, edite `cores.dart` e os dois temas e todas as telas acompanham.
-- A troca de tema é animada, e os gráficos (`fl_chart`) usam as cores `grafico*` do tema.
+- Os gráficos (`fl_chart`) usam as cores `grafico*` do tema e mostram as faixas de atenção e crítico.
 - Contraste conferido por teste automático (WCAG AA — texto ≥ 4,5:1; logo ≥ 3:1), nos dois temas.
 
 ---
@@ -176,46 +198,37 @@ Criadas pelos scripts SQL do repositório `tcc` (`schema.sql` e `dados_exemplo.s
 lib/
 ├── main.dart                 Ponto de entrada (AkronApp): estado, tema, rotas e idioma pt-BR
 ├── router.dart               Rotas (go_router) e regras de acesso: login obrigatório, áreas de admin
-├── config/api_config.dart    Endereço da API (editável no app, --dart-define ou padrão da plataforma)
-├── services/api_service.dart Cliente HTTP da API (token Bearer, tempo limite, erros amigáveis)
+├── config/api_config.dart    Endereço da API (botão "Servidor", --dart-define ou sistema publicado)
+├── services/api_service.dart Cliente HTTP da API (token Bearer, tempo limite, downloads, erros amigáveis)
 ├── state/
-│   ├── app_state.dart        Sessão + dados (provider): login, sensores, alertas, usuários, relatórios
-│   └── tema_controller.dart  Escolha do tema (sistema/claro/escuro) salva no aparelho
-├── models/                   Sensor, Alerta, Leitura, Usuario, ResumoPainel (lêem o JSON da API)
+│   ├── app_state.dart        Sessão + dados (provider): painel, alertas, sensores, estoques, usuários, conta
+│   └── tema_controller.dart  Tema (automático/claro/escuro) aplicado e salvo no aparelho
+├── models/                   Sensor, Alerta, Leitura, Estoque, Usuario, ResumoPainel e filtros
+├── navegacao/                Módulos do painel (grupos, rotas, ícones e cores) e navegação com retorno
 ├── theme/                    cores.dart (AkronCores) e tema.dart (AkronTema.claro / .escuro)
-├── screens/                  Uma pasta por assunto: auth, dashboard, sensores, alertas, relatorios, usuarios
-└── widgets/                  Peças reutilizáveis: TelaPadrao, Topbar, AkronLogo, SectionCard, TabelaDados,
-                              FeedbackBox, StatusBadge, CampoSelecao, CampoSenha, BotaoPrincipal/Perigo…
+├── screens/                  Uma pasta por assunto: auth, dashboard, sensores, alertas, relatorios,
+│                             estoques, usuarios e perfil
+└── widgets/                  Peças reutilizáveis: TelaPadrao, Topbar (com a trilha), CabecalhoPagina,
+                              Grade, GraficoSerie, CartaoAlerta, TabelaDados (vira cartões no celular),
+                              StatusBadge, FeedbackBox, CampoSelecao, CampoSenha, botões…
 ```
 
-As telas de dados só pedem coisas ao `AppState` (`context.read<AppState>().carregarAlertas()`);
-elas nunca montam requisições. Os `widgets/` evitam repetição: toda tela autenticada usa
-`TelaPadrao` (barra superior + área rolável centralizada) e todo formulário usa os mesmos campos,
-botões e caixas de mensagem — e as mensagens de sucesso/erro rolam a tela até elas, para que
-apareçam mesmo em celulares.
+As telas só pedem coisas ao `AppState` (`context.read<AppState>().carregarAlertas(...)`); elas
+nunca montam requisições. Toda tela autenticada usa `TelaPadrao` (barra superior com a trilha
+"Painel / Grupo / Página" + área rolável centralizada) e todo formulário usa os mesmos campos,
+botões e caixas de mensagem, que rolam a tela até elas para aparecerem também no celular.
+Formulários abertos a partir de uma lista devolvem a mensagem de sucesso para a lista
+(`abrir`/`voltar` em `lib/navegacao/navegacao.dart`).
 
 ---
 
 ## Padrão de nomes
 
 - **Arquivos:** `snake_case.dart`; **classes:** `PascalCase`; **membros:** `camelCase`.
-- **Domínio em português**, igual ao sistema web: `Sensor`, `Alerta`, `Usuario`, `StatusConta`,
+- **Domínio em português**, igual ao sistema web: `Sensor`, `Alerta`, `Estoque`, `Usuario`,
   `carregarAlertas()`, `cadastrarUsuario()`.
-- Telas terminam em `Screen` (`GestaoSensoresScreen`); o que é do app inteiro leva o prefixo `Akron`
-  (`AkronApp`, `AkronCores`, `AkronTema`, `AkronLogo`).
-
-| Antes | Depois |
-|-------|--------|
-| Todo o código dentro de `lib/TCC/` | `lib/config`, `models`, `screens`, `services`, `state`, `theme`, `widgets` |
-| `lib/main_original.dart` (cópia antiga do `main`) | removido |
-| `IndustrialOsApp`, "IndustrialOS — Usuários" | `AkronApp`, barra com a logo ÁKRON + nome da seção |
-| `AppColors` / `app_theme.dart` (só tema escuro) | `AkronCores` + `AkronTema.claro/escuro` |
-| `Topbar(titulo: 'IndustrialOS — …')` | `Topbar(secao: 'Usuários')` |
-| `Scaffold` + `SafeArea` + `ScrollView` + `ConstrainedBox` repetidos em cada tela | `TelaPadrao` |
-| Emojis em botões e menus (➕ ✏️ 🗑️ ✔) | ícones do Material |
-| `ApiConfig.baseUrl` fixo no código (IP do laboratório) | endereço editável no app (botão "Servidor") |
-| Menu apontava para `/usuarios/cadastro`, rota que não existia | rota registrada e tela de cadastro refeita |
-| `DropdownButtonFormField(value: …)` (descontinuado) | `CampoSelecao`, controlado e com validação |
+- Telas terminam em `Screen` (`ListarSensoresScreen`, `SensorFormScreen`); o que é do app inteiro
+  leva o prefixo `Akron` (`AkronApp`, `AkronCores`, `AkronTema`, `AkronLogo`, `ModuloAkron`).
 
 ---
 
@@ -223,21 +236,26 @@ apareçam mesmo em celulares.
 
 ```bash
 flutter analyze      # análise estática: sem avisos
-flutter test         # 94 testes
+flutter test         # 98 testes (+4 de integração, desligados por padrão)
 ```
 
 | Arquivo | O que cobre |
 |---------|-------------|
-| `modelos_test.dart` | leitura do JSON da API (números como texto, valores ausentes, enums desconhecidos) |
+| `modelos_test.dart` | leitura do JSON da API (números como texto, valores ausentes, tipos removidos), limites e formatação |
 | `cores_test.dart` | contraste WCAG AA dos dois temas e consistência dos tokens |
-| `api_config_test.dart` | normalização e validação do endereço do servidor |
-| `app_state_test.dart` | login, token Bearer, sessão expirada (401), permissões de administrador, cadastro/edição/exclusão |
-| `telas_test.dart` | o app inteiro rodando: login, tema (e persistência), painel, menus por perfil, fluxos de usuários |
-| `telas_dados_test.dart` | alertas (inclusive o novo alerta, manual e automático), sensores, gráficos e relatório — em computador e em celular, claro e escuro |
+| `api_config_test.dart` | endereço do servidor: padrão, atalhos, normalização e validação |
+| `app_state_test.dart` | login, token Bearer, sessão expirada (401), permissões, filtros, cadastros, alertas e conta |
+| `telas_test.dart` | o app inteiro rodando: login, servidor, painel por perfil, usuários e configurações pessoais |
+| `telas_dados_test.dart` | monitoramento, alertas (atendimento e exportação), novo alerta, relatórios, sensores e estoques — no computador e no celular, claro e escuro |
+| `integracao_api_real_test.dart` | o `AppState` contra a API PHP **de verdade** (opcional, veja abaixo) |
 
-Os testes usam um **servidor falso** (`test/apoio/servidor_falso.dart`) que imita a API PHP, então rodam
-sem rede nem banco. Eles já encontraram problemas reais durante o desenvolvimento (por exemplo, um
-cartão com cantos arredondados e bordas de cores diferentes, que quebra a pintura no Flutter).
+Os testes usam um **servidor falso** (`test/apoio/servidor_falso.dart`) que imita a API PHP, então
+rodam sem rede nem banco. O teste de integração fala com um servidor real e **cadastra registros**,
+então use só um banco local de testes (nunca o publicado):
+
+```bash
+flutter test test/integracao_api_real_test.dart --dart-define=AKRON_API_REAL=http://localhost/public_html/akron/api --dart-define=AKRON_ADMIN_SENHA=Admin@123
+```
 
 ---
 
@@ -245,16 +263,20 @@ cartão com cantos arredondados e bordas de cores diferentes, que quebra a pintu
 
 O app foi **executado e capturado no Flutter Web** (Chromium) contra o sistema PHP/MySQL de verdade,
 nos dois temas e em tela de computador e de celular; os testes automáticos cobrem a lógica e as telas.
-As demais plataformas receberam nome, ícone e permissões, **mas não foram compiladas neste
+As demais plataformas têm nome, ícone e permissões configurados, **mas não foram compiladas neste
 ambiente** — confira o primeiro `flutter run` em cada uma.
 
 | Plataforma | O que foi ajustado |
 |------------|--------------------|
-| **Android** | nome "ÁKRON", ícones, permissão `INTERNET` e `usesCleartextTraffic` (HTTP do laboratório) |
-| **iOS** | nome "ÁKRON", ícones e `NSAppTransportSecurity` (HTTP do laboratório) |
-| **macOS** | nome, ícones e permissão `com.apple.security.network.client` (sem ela o app não acessa a rede) |
+| **Android** | nome "ÁKRON", ícones, permissão `INTERNET` e `usesCleartextTraffic` (HTTP do XAMPP) |
+| **iOS** | nome "ÁKRON", ícones, `NSAppTransportSecurity` (HTTP do XAMPP) e `NSPhotoLibraryUsageDescription` (foto do perfil) |
+| **macOS** | nome, ícones, `com.apple.security.network.client` (rede) e `files.user-selected.read-only` (foto do perfil) |
 | **Windows / Linux** | título da janela "ÁKRON", ícone e informações do executável |
 | **Web** | título, descrição, `lang="pt-BR"`, cor do navegador por tema, tela de abertura e `manifest.json` (instalável) |
+
+Exportações (CSV/PDF): no celular, no macOS e no Windows abre o compartilhamento do sistema
+(salvar, e-mail, WhatsApp…); no navegador, o arquivo é baixado. No Linux o pacote `share_plus` não
+compartilha arquivos, então a exportação mostra um aviso — nesse caso, exporte pelo navegador ou pelo site.
 
 Os identificadores dos pacotes continuam `com.example.*` (padrão do `flutter create`). **Troque-os
 antes de publicar nas lojas** (Android: `applicationId` em `android/app/build.gradle`; iOS/macOS:
@@ -266,10 +288,10 @@ Bundle Identifier no Xcode).
 
 - A sessão dura 2 h; não há "manter conectado" nem renovação automática do token.
 - O token fica só em memória: fechar o app exige novo login (escolha deliberada — nada sensível é gravado no aparelho).
-- Os gráficos atualizam por consulta periódica (a cada 15 s), não por *push*.
-- Alertas não geram notificação no celular.
-- Os limites dos alertas automáticos ficam no servidor (`AlertaModel::LIMITES`, no projeto `tcc`); o app só os exibe, não os edita.
-- Em produção: HTTPS e restrição de CORS no servidor; remover as liberações de HTTP em Android/iOS.
+- O monitoramento atualiza por consulta periódica (a cada 15 s), não por *push*; alertas não geram notificação no celular.
+- Exclusão definitiva de sensores e usuários só no sistema web.
+- Alertas resolvidos são excluídos automaticamente pelo servidor 30 dias após a resolução (regra do web).
+- Em produção: só HTTPS e restrição de CORS no servidor; remover as liberações de HTTP em Android/iOS.
 
 ---
 
