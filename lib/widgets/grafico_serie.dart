@@ -108,11 +108,10 @@ class _ItemLegenda extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
-          width: 14,
-          height: 10,
+          width: 18,
+          height: 3,
           decoration: BoxDecoration(
-            color: cor.withValues(alpha: 0.18),
-            border: Border.all(color: cor, width: 1.5),
+            color: cor,
             borderRadius: BorderRadius.circular(2),
           ),
         ),
@@ -146,21 +145,34 @@ class _Linhas extends StatelessWidget {
     // Cada trecho contínuo de cada sensor vira uma linha do gráfico.
     final trechos = <List<Leitura>>[];
     final corDoTrecho = <Color>[];
+    // Ligações pontilhadas sobre os períodos sem leituras: a linha do sensor
+    // continua, mas o trecho sem dados fica visivelmente diferente (e nenhuma
+    // leitura fica "solta" como uma bolinha).
+    final conectores = <(Leitura, Leitura, Color)>[];
     final limitesAtencao = <double>{};
     final limitesCriticos = <double>{};
     var indiceSensor = 0;
     for (final lista in serie.porSensor.values) {
       final cor = cores[indiceSensor++ % cores.length];
-      for (final t in trechosContinuos(lista)) {
-        trechos.add(t);
+      final partes = trechosContinuos(lista);
+      for (var k = 0; k < partes.length; k++) {
+        trechos.add(partes[k]);
         corDoTrecho.add(cor);
+        if (k > 0) conectores.add((partes[k - 1].last, partes[k].first, cor));
       }
       // Limites vigentes na leitura mais recente de cada sensor.
       final l = lista.last.limites;
       limitesAtencao.addAll([?l.atencaoMin, ?l.atencaoMax]);
       limitesCriticos.addAll([?l.criticoMin, ?l.criticoMax]);
     }
-    double xDe(Leitura l) => l.lidoEm.millisecondsSinceEpoch.toDouble();
+    // X = horário "de parede" (local) em ms: assim as marcas de hora e de dia
+    // caem em horários redondos do relógio (meia-noite local, 12:00...).
+    double xDe(Leitura l) =>
+        (l.lidoEm.millisecondsSinceEpoch +
+                l.lidoEm.timeZoneOffset.inMilliseconds)
+            .toDouble();
+    DateTime horarioDe(double x) =>
+        DateTime.fromMillisecondsSinceEpoch(x.round(), isUtc: true);
 
     final todos = serie.pontos;
     final valores = [
@@ -170,20 +182,19 @@ class _Linhas extends StatelessWidget {
     ];
     final menor = valores.reduce(math.min);
     final maior = valores.reduce(math.max);
-    // Eixo X: a janela consultada quando ela é curta (6 h a 7 dias, como no
-    // monitoramento: mostra também o trecho sem leituras); em períodos longos
-    // ("todo o histórico"), a extensão real dos dados.
+    // Eixo X: da primeira à última leitura (sem espaço vazio quando o período
+    // consultado é maior que os dados), com uma pequena folga nas pontas.
     final xs = todos.map(xDe);
     var minX = xs.reduce(math.min);
     var maxX = xs.reduce(math.max);
-    final ji = serie.janelaInicio, jf = serie.janelaFim;
-    if (ji != null &&
-        jf != null &&
-        jf.difference(ji) <= const Duration(days: 8)) {
-      minX = math.min(minX, ji.millisecondsSinceEpoch.toDouble());
-      maxX = math.max(maxX, jf.millisecondsSinceEpoch.toDouble());
+    if (maxX <= minX) {
+      // Um só instante: abre meia hora para cada lado.
+      minX -= 30 * 60000;
+      maxX += 30 * 60000;
     }
-    if (maxX <= minX) maxX = minX + 60000; // um só instante: abre 1 minuto
+    final folga = (maxX - minX) * 0.01;
+    minX -= folga;
+    maxX += folga;
 
     // Limites e intervalo do eixo Y "redondos": o mínimo e o máximo caem em
     // linhas da grade, então nenhum rótulo se sobrepõe a outro.
@@ -192,15 +203,12 @@ class _Linhas extends StatelessWidget {
     final maxY = (maior / passo).ceil() * passo + (menor == maior ? passo : 0);
 
     final duracao = Duration(milliseconds: (maxX - minX).round());
-    final soDatas = duracao.inHours > 30;
-    final rotuloX = DateFormat(soDatas ? 'dd/MM/yyyy' : 'HH:mm');
+    final soDatas = duracao.inHours > 36;
+    final rotuloX = DateFormat(soDatas ? 'dd/MM' : 'HH:mm');
     final rotuloDica = DateFormat('dd/MM/yyyy HH:mm:ss');
     final numero = NumberFormat('#,##0.##', 'pt_BR');
     final estiloEixo = TextStyle(color: c.graficoTexto, fontSize: 10.5);
-    final intervaloX = soDatas
-        ? const Duration(days: 1).inMilliseconds.toDouble() *
-              math.max(1, (duracao.inDays / 4).ceil())
-        : (maxX - minX) / 4;
+    final intervaloX = intervaloDoTempo(duracao).inMilliseconds.toDouble();
 
     HorizontalLine linhaLimite(double y, Color cor) => HorizontalLine(
       y: y,
@@ -271,9 +279,7 @@ class _Linhas extends StatelessWidget {
                   meta: meta,
                   space: 6,
                   child: Text(
-                    rotuloX.format(
-                      DateTime.fromMillisecondsSinceEpoch(valor.toInt()),
-                    ),
+                    rotuloX.format(horarioDe(valor)),
                     style: estiloEixo,
                   ),
                 );
@@ -282,35 +288,43 @@ class _Linhas extends StatelessWidget {
           ),
         ),
         lineTouchData: LineTouchData(
+          // Só as leituras mostram o marcador de toque (não as ligações).
+          getTouchedSpotIndicator: (barra, indices) => barra.dashArray != null
+              ? [for (final _ in indices) null]
+              : defaultTouchedIndicators(barra, indices),
           touchTooltipData: LineTouchTooltipData(
             getTooltipColor: (_) => c.fundoCardAlt,
             fitInsideHorizontally: true,
             fitInsideVertically: true,
             getTooltipItems: (toques) => [
               for (final toque in toques)
-                () {
-                  final l = trechos[toque.barIndex][toque.spotIndex];
-                  return LineTooltipItem(
-                    '${numero.format(toque.y)} $unidade\n',
-                    TextStyle(
-                      color: c.texto,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13,
-                    ),
-                    children: [
-                      TextSpan(
-                        text:
-                            '${l.sensorNome ?? 'Sensor'} · ${rotuloDica.format(l.lidoEm)}'
-                            '${l.media ? '\nMédia de ${l.amostras} leituras' : ''}',
-                        style: TextStyle(
-                          color: c.textoSuave,
-                          fontWeight: FontWeight.w400,
-                          fontSize: 11.5,
-                        ),
+                // Ligação pontilhada: não é leitura, não abre dica.
+                if (toque.barIndex >= trechos.length)
+                  null
+                else
+                  () {
+                    final l = trechos[toque.barIndex][toque.spotIndex];
+                    return LineTooltipItem(
+                      '${numero.format(toque.y)} $unidade\n',
+                      TextStyle(
+                        color: c.texto,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
                       ),
-                    ],
-                  );
-                }(),
+                      children: [
+                        TextSpan(
+                          text:
+                              '${l.sensorNome ?? 'Sensor'} · ${rotuloDica.format(l.lidoEm)}'
+                              '${l.media ? '\nMédia de ${l.amostras} leituras' : ''}',
+                          style: TextStyle(
+                            color: c.textoSuave,
+                            fontWeight: FontWeight.w400,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                    );
+                  }(),
             ],
           ),
         ),
@@ -318,33 +332,56 @@ class _Linhas extends StatelessWidget {
           for (var i = 0; i < trechos.length; i++)
             LineChartBarData(
               spots: [for (final l in trechos[i]) FlSpot(xDe(l), l.valor)],
-              // Sem curva: suavizar sugeriria valores que ninguém mediu.
-              isCurved: false,
+              // Curva suave que não "inventa" picos além dos valores medidos.
+              isCurved: true,
+              curveSmoothness: 0.2,
+              preventCurveOverShooting: true,
               color: corDoTrecho[i],
               barWidth: 2,
-              // Trecho curto (isolado por lacunas) fica visível com pontos.
-              dotData: FlDotData(
-                show: trechos[i].length <= 2 || todos.length <= 40,
-                getDotPainter: (spot, _, barra, indice) {
-                  final media = trechos[i][indice].media;
-                  return media
-                      ? FlDotSquarePainter(
-                          size: 6,
-                          color: corDoTrecho[i],
-                          strokeWidth: 0,
-                        )
-                      : FlDotCirclePainter(
-                          radius: 2.6,
-                          color: corDoTrecho[i],
-                          strokeWidth: 0,
-                        );
-                },
-              ),
+              isStrokeCapRound: true,
+              // Sem marcadores: o ponto aparece só ao tocar na linha.
+              dotData: const FlDotData(show: false),
+            ),
+          for (final (de, ate, cor) in conectores)
+            LineChartBarData(
+              spots: [FlSpot(xDe(de), de.valor), FlSpot(xDe(ate), ate.valor)],
+              color: cor.withValues(alpha: 0.7),
+              barWidth: 1.5,
+              dashArray: const [2, 4],
+              dotData: const FlDotData(show: false),
             ),
         ],
       ),
     );
   }
+}
+
+/// Intervalo entre as marcas do eixo de tempo: horários "redondos" (5 min a
+/// 12 h; 1 a 30 dias) com no máximo cinco marcas na largura do gráfico.
+Duration intervaloDoTempo(Duration faixa) {
+  const opcoes = [
+    Duration(minutes: 5),
+    Duration(minutes: 10),
+    Duration(minutes: 15),
+    Duration(minutes: 30),
+    Duration(hours: 1),
+    Duration(hours: 2),
+    Duration(hours: 3),
+    Duration(hours: 6),
+    Duration(hours: 12),
+    Duration(days: 1),
+    Duration(days: 2),
+    Duration(days: 7),
+    Duration(days: 14),
+    Duration(days: 30),
+  ];
+  final candidatas = faixa.inHours > 36
+      ? opcoes.where((o) => o.inDays >= 1)
+      : opcoes.where((o) => o.inDays < 1);
+  return candidatas.firstWhere(
+    (o) => faixa.inMilliseconds / o.inMilliseconds <= 5,
+    orElse: () => candidatas.last,
+  );
 }
 
 /// Intervalo "redondo" (1, 2, 5 × 10ⁿ) para que o eixo Y tenha cerca de cinco
@@ -363,9 +400,9 @@ double passoDoEixo(double faixa) {
 /// Texto da legenda do gráfico, como no web.
 String legendaDoGrafico({bool historico = false}) => historico
     ? 'Médias por intervalo e limites registrados no momento da leitura.'
-    : 'Pontos redondos: leituras individuais. Quadrados: média de um intervalo. '
-          'Linhas tracejadas: limites de atenção (âmbar) e críticos (vermelho). '
-          'Períodos sem leituras não são ligados. Toque em um ponto para ver o horário exato.';
+    : 'Toque na linha para ver o valor e o horário de cada leitura (ou a média '
+          'do intervalo). Trechos pontilhados: períodos sem leituras. Linhas '
+          'tracejadas: limites de atenção (âmbar) e críticos (vermelho).';
 
 /// Rótulo do tipo com unidade para títulos de gráficos ("Temperatura (°C)").
 String tituloDoTipo(TipoSensor tipo) => tipo.rotuloComUnidade;
