@@ -2,22 +2,26 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
+import '../navegacao/modulos.dart';
 import '../state/app_state.dart';
 import '../theme/cores.dart';
 import 'akron_logo.dart';
-import 'tema_botao.dart';
+import 'avatar_usuario.dart';
 
-/// Barra superior comum a todas as telas autenticadas: marca ÁKRON (símbolo +
-/// nome + seção atual), usuário logado com seu perfil, botão de tema e "Sair".
-/// Equivale à `.topbar` do sistema web.
+/// Cabeçalho comum das telas internas — equivale a partials/cabecalho.php do
+/// sistema web: marca (leva ao painel), trilha "Painel / Grupo / Página",
+/// conta do usuário (leva às Configurações pessoais), engrenagem e "Sair".
 class Topbar extends StatelessWidget implements PreferredSizeWidget {
-  const Topbar({super.key, this.secao});
+  const Topbar({super.key, this.modulo, this.tituloPagina});
 
-  /// Nome da seção exibido sob a marca (ex.: 'Alertas'). Opcional.
-  final String? secao;
+  /// Módulo da tela atual; nulo no painel (que não mostra a trilha).
+  final ModuloAkron? modulo;
+
+  /// Nome da página na trilha (padrão: o título do módulo).
+  final String? tituloPagina;
 
   @override
-  Size get preferredSize => const Size.fromHeight(62);
+  Size get preferredSize => const Size.fromHeight(64);
 
   @override
   Widget build(BuildContext context) {
@@ -25,97 +29,240 @@ class Topbar extends StatelessWidget implements PreferredSizeWidget {
     final usuario = app.usuarioLogado;
     final c = context.cores;
     final largura = MediaQuery.sizeOf(context).width;
-    final mostrarUsuario = largura >= 720;
+    final largo = largura >= 900;
+    final medio = largura >= 600;
+    final ehPainel = modulo == null;
+    final pagina = tituloPagina ?? modulo?.titulo ?? 'Painel';
 
     return AppBar(
       automaticallyImplyLeading: false,
-      toolbarHeight: 62,
-      titleSpacing: largura < 720 ? 14 : 24,
+      toolbarHeight: 64,
+      titleSpacing: medio ? 24 : 12,
       backgroundColor: c.fundoCard,
+      surfaceTintColor: Colors.transparent,
       shape: Border(bottom: BorderSide(color: c.borda)),
-      title: Semantics(
-        button: true,
-        label: 'ÁKRON — ir para o painel',
-        onTap: () => context.go('/painel'),
-        excludeSemantics: true,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: () => context.go('/painel'),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const AkronLogo.simbolo(altura: 32),
-              const SizedBox(width: 12),
-              Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const AkronLogo.nome(altura: 13),
-                  if (secao != null) ...[
-                    const SizedBox(height: 5),
-                    Text(
-                      secao!.toUpperCase(),
-                      style: TextStyle(
-                        fontFamily: 'Montserrat',
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 1.2,
-                        height: 1,
-                        color: c.link,
-                      ),
-                    ),
+      title: Row(
+        children: [
+          Semantics(
+            button: true,
+            label: 'ÁKRON: ir para o painel',
+            excludeSemantics: true,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: () => context.go('/painel'),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const AkronLogo.simbolo(altura: 28),
+                    if (medio || ehPainel) ...[
+                      const SizedBox(width: 10),
+                      const AkronLogo.nome(altura: 12),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ],
+            ),
           ),
-        ),
+          if (!ehPainel) ...[
+            if (medio)
+              Container(
+                width: 1,
+                height: 28,
+                margin: const EdgeInsets.symmetric(horizontal: 16),
+                color: c.borda,
+              )
+            else
+              const SizedBox(width: 8),
+            Expanded(
+              child: _Trilha(
+                grupo: modulo!.grupo.titulo,
+                pagina: pagina,
+                completa: largo,
+              ),
+            ),
+          ] else
+            const Spacer(),
+        ],
       ),
       actions: [
         if (usuario != null) ...[
-          if (mostrarUsuario)
-            Padding(
-              padding: const EdgeInsets.only(right: 14),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text.rich(
-                    TextSpan(
-                      children: [
-                        TextSpan(
-                          text: 'Usuário: ',
-                          style: TextStyle(color: c.textoSuave),
+          Semantics(
+            button: true,
+            label: 'Configurações pessoais de ${usuario.nome}',
+            excludeSemantics: true,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(100),
+              onTap: () => context.push('/perfil'),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AvatarUsuario(
+                      nome: usuario.nome,
+                      foto: usuario.foto,
+                      tamanho: 34,
+                    ),
+                    if (largo) ...[
+                      const SizedBox(width: 10),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 180),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              usuario.nome,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: c.texto,
+                                height: 1.2,
+                              ),
+                            ),
+                            Text(
+                              usuario.tipo.label,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: c.textoFraco,
+                                height: 1.3,
+                              ),
+                            ),
+                          ],
                         ),
-                        TextSpan(
-                          text: usuario.nome,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                      ],
-                    ),
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      color: c.texto,
-                      height: 1.2,
-                    ),
-                  ),
-                  Text(
-                    usuario.tipo.label,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: c.textoFraco,
-                      height: 1.3,
-                    ),
-                  ),
-                ],
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ),
-          const TemaBotao(),
+          ),
           const SizedBox(width: 8),
-          _BotaoSair(compacto: !mostrarUsuario),
+          _BotaoRedondo(
+            icone: Icons.settings_outlined,
+            dica: 'Configurações pessoais',
+            ativo: modulo == ModuloAkron.pessoal,
+            aoTocar: () => context.push('/perfil'),
+          ),
+          const SizedBox(width: 8),
+          _BotaoSair(compacto: !medio),
         ],
-        SizedBox(width: largura < 720 ? 10 : 20),
+        SizedBox(width: medio ? 20 : 10),
       ],
+    );
+  }
+}
+
+/// Trilha de orientação: "← Painel / Grupo / Página" (em telas estreitas,
+/// "← Página").
+class _Trilha extends StatelessWidget {
+  const _Trilha({
+    required this.grupo,
+    required this.pagina,
+    required this.completa,
+  });
+
+  final String grupo;
+  final String pagina;
+  final bool completa;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.cores;
+    final separador = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: Text('/', style: TextStyle(color: c.textoFraco, fontSize: 13)),
+    );
+    return Semantics(
+      container: true,
+      label: 'Onde você está',
+      child: Row(
+        children: [
+          if (completa)
+            Tooltip(
+              message: 'Voltar ao painel',
+              child: OutlinedButton.icon(
+                onPressed: () => context.go('/painel'),
+                icon: const Icon(Icons.arrow_back, size: 15),
+                label: const Text('Painel'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 32),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  foregroundColor: c.textoSuave,
+                  side: BorderSide(color: c.borda),
+                  shape: const StadiumBorder(),
+                  textStyle: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            )
+          else
+            IconButton(
+              tooltip: 'Voltar ao painel',
+              onPressed: () => context.go('/painel'),
+              icon: Icon(Icons.arrow_back, size: 17, color: c.textoSuave),
+              style: IconButton.styleFrom(
+                fixedSize: const Size(34, 34),
+                minimumSize: const Size(34, 34),
+                side: BorderSide(color: c.borda),
+                shape: const CircleBorder(),
+              ),
+            ),
+          if (completa) ...[
+            separador,
+            Text(grupo, style: TextStyle(color: c.textoSuave, fontSize: 13)),
+            separador,
+          ] else
+            const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              pagina,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: c.texto,
+                fontSize: completa ? 13 : 14,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BotaoRedondo extends StatelessWidget {
+  const _BotaoRedondo({
+    required this.icone,
+    required this.dica,
+    required this.aoTocar,
+    this.ativo = false,
+  });
+
+  final IconData icone;
+  final String dica;
+  final VoidCallback aoTocar;
+  final bool ativo;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.cores;
+    final destaque = ModuloAkron.pessoal.acento(context);
+    return IconButton(
+      tooltip: dica,
+      icon: Icon(icone, size: 19, color: ativo ? destaque : c.textoSuave),
+      style: IconButton.styleFrom(
+        fixedSize: const Size(38, 38),
+        side: BorderSide(color: ativo ? destaque : c.borda),
+        backgroundColor: ativo ? destaque.withValues(alpha: 0.10) : null,
+        shape: const CircleBorder(),
+      ),
+      onPressed: aoTocar,
     );
   }
 }
@@ -139,23 +286,27 @@ class _BotaoSair extends StatelessWidget {
     if (compacto) {
       return IconButton(
         tooltip: 'Sair',
-        icon: const Icon(Icons.logout, size: 19),
+        icon: Icon(Icons.logout, size: 18, color: c.textoSuave),
         style: IconButton.styleFrom(
           fixedSize: const Size(38, 38),
           side: BorderSide(color: c.borda),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          shape: const CircleBorder(),
         ),
         onPressed: () => _sair(context),
       );
     }
-    return OutlinedButton.icon(
-      onPressed: () => _sair(context),
-      icon: const Icon(Icons.logout, size: 17),
-      label: const Text('Sair'),
-      style: OutlinedButton.styleFrom(
-        minimumSize: const Size(0, 38),
-        foregroundColor: c.textoSuave,
-        side: BorderSide(color: c.borda),
+    return Tooltip(
+      message: 'Encerrar sessão',
+      child: OutlinedButton.icon(
+        onPressed: () => _sair(context),
+        icon: const Icon(Icons.logout, size: 16),
+        label: const Text('Sair'),
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(0, 38),
+          foregroundColor: c.textoSuave,
+          side: BorderSide(color: c.borda),
+          shape: const StadiumBorder(),
+        ),
       ),
     );
   }

@@ -99,11 +99,17 @@ class _ConexaoServidorState extends State<ConexaoServidor> {
             ),
           ),
         ),
-        IconButton(
-          tooltip: 'Servidor',
-          icon: const Icon(Icons.settings_ethernet, size: 18),
-          visualDensity: VisualDensity.compact,
+        TextButton.icon(
           onPressed: _configurar,
+          icon: const Icon(Icons.settings_ethernet, size: 16),
+          label: const Text('Servidor'),
+          style: TextButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            textStyle: const TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
         ),
       ],
     );

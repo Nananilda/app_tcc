@@ -1,19 +1,21 @@
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/estoque.dart';
+import '../../navegacao/modulos.dart';
+import '../../navegacao/navegacao.dart';
 import '../../state/app_state.dart';
+import '../../theme/cores.dart';
 import '../../widgets/botoes.dart';
+import '../../widgets/cabecalho_pagina.dart';
 import '../../widgets/campo_selecao.dart';
+import '../../widgets/campos.dart';
 import '../../widgets/feedback_box.dart';
-import '../../widgets/nav_rodape.dart';
 import '../../widgets/section_card.dart';
 import '../../widgets/tela_padrao.dart';
-import '../../widgets/titulos.dart';
 
-/// Cadastro e edição de estoque (somente administrador).
-/// [id] nulo = novo estoque.
+/// Cadastro ([id] nulo) ou edição de estoque — equivale a estoques/formulario.php.
+/// Na edição, a área "Desativar" encerra o uso preservando todo o histórico.
 class EstoqueFormScreen extends StatefulWidget {
   const EstoqueFormScreen({super.key, this.id});
 
@@ -25,196 +27,254 @@ class EstoqueFormScreen extends StatefulWidget {
 
 class _EstoqueFormScreenState extends State<EstoqueFormScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _nomeCtrl = TextEditingController();
-  final _descricaoCtrl = TextEditingController();
-  final _localizacaoCtrl = TextEditingController();
+  final _nome = TextEditingController();
+  final _localizacao = TextEditingController();
+  final _descricao = TextEditingController();
   bool _ativo = true;
+  Estoque? _estoque;
+
+  bool _carregando = true;
   bool _salvando = false;
-  bool _preenchido = false;
-  ResultadoOperacao? _feedback;
+  bool _confirmandoDesativacao = false;
+  bool _desativando = false;
+  ResultadoOperacao? _resultado;
+
+  bool get _editando => widget.id != null;
+  String get _padraoVoltar =>
+      _editando ? '/estoques/${widget.id}' : '/estoques';
 
   @override
   void initState() {
     super.initState();
-    _preparar();
-  }
-
-  Future<void> _preparar() async {
-    if (widget.id == null) return;
-    final app = context.read<AppState>();
-    if (app.estoques.isEmpty) await app.carregarEstoques();
-    if (!mounted) return;
-    final e = app.estoques.where((e) => e.id == widget.id).firstOrNull;
-    if (e == null) {
-      setState(() {
-        _feedback = const ResultadoOperacao(erros: ['Estoque não encontrado.']);
-      });
-      return;
-    }
-    setState(() {
-      _nomeCtrl.text = e.nome;
-      _descricaoCtrl.text = e.descricao;
-      _localizacaoCtrl.text = e.localizacao;
-      _ativo = e.ativo;
-      _preenchido = true;
-    });
+    _carregar();
   }
 
   @override
   void dispose() {
-    _nomeCtrl.dispose();
-    _descricaoCtrl.dispose();
-    _localizacaoCtrl.dispose();
+    _nome.dispose();
+    _localizacao.dispose();
+    _descricao.dispose();
     super.dispose();
+  }
+
+  Future<void> _carregar() async {
+    if (_editando) {
+      final r = await context.read<AppState>().buscarEstoque(widget.id!);
+      if (!mounted) return;
+      if (r.ok) {
+        final e = r.dados!;
+        _estoque = e;
+        _nome.text = e.nome;
+        _localizacao.text = e.localizacao;
+        _descricao.text = e.descricao;
+        _ativo = e.ativo;
+      } else {
+        _resultado = ResultadoOperacao(erros: [r.erro!]);
+      }
+    }
+    if (mounted) setState(() => _carregando = false);
   }
 
   Future<void> _salvar() async {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _salvando = true);
-    final app = context.read<AppState>();
-    final resultado = widget.id == null
-        ? await app.cadastrarEstoque(
-            nome: _nomeCtrl.text,
-            descricao: _descricaoCtrl.text,
-            localizacao: _localizacaoCtrl.text,
-            ativo: _ativo,
-          )
-        : await app.atualizarEstoque(
-            id: widget.id!,
-            nome: _nomeCtrl.text,
-            descricao: _descricaoCtrl.text,
-            localizacao: _localizacaoCtrl.text,
-            ativo: _ativo,
-          );
+    final r = await context.read<AppState>().salvarEstoque(
+      id: widget.id,
+      nome: _nome.text,
+      descricao: _descricao.text,
+      localizacao: _localizacao.text,
+      ativo: _ativo,
+    );
     if (!mounted) return;
-    setState(() {
-      _salvando = false;
-      _feedback = resultado;
-    });
-    if (!resultado.temErro) context.go('/estoques');
+    setState(() => _salvando = false);
+    if (r.temErro) {
+      setState(() => _resultado = r);
+      return;
+    }
+    voltar(context, padrao: _padraoVoltar, mensagem: r.mensagem);
   }
 
   Future<void> _desativar() async {
-    final confirmou = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Desativar estoque'),
-        content: const Text(
-          'O estoque deixa de receber leituras. O histórico de sensores, '
-          'leituras e alertas é preservado.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancelar'),
-          ),
-          BotaoPerigo(
-            texto: 'Desativar',
-            aoPressionar: () => Navigator.of(ctx).pop(true),
-          ),
-        ],
-      ),
-    );
-    if (confirmou != true || !mounted) return;
-    final resultado = await context.read<AppState>().desativarEstoque(
-      widget.id!,
-    );
+    setState(() => _desativando = true);
+    final r = await context.read<AppState>().desativarEstoque(widget.id!);
     if (!mounted) return;
-    setState(() => _feedback = resultado);
-    if (!resultado.temErro) context.go('/estoques');
+    setState(() {
+      _desativando = false;
+      _confirmandoDesativacao = false;
+    });
+    if (r.temErro) {
+      setState(() => _resultado = r);
+      return;
+    }
+    voltar(context, padrao: _padraoVoltar, mensagem: r.mensagem);
   }
 
   @override
   Widget build(BuildContext context) {
-    final app = context.watch<AppState>();
-    final novo = widget.id == null;
-
-    if (!app.ehAdmin) {
-      return TelaPadrao(
-        secao: 'Estoques',
-        larguraMaxima: 700,
-        children: [
-          const TituloPagina('Estoque'),
-          FeedbackBox.aviso('Acesso restrito a administradores.'),
-        ],
-      );
-    }
+    final c = context.cores;
+    final titulo = _editando ? 'Editar estoque' : 'Cadastrar estoque';
 
     return TelaPadrao(
-      secao: 'Estoques',
-      larguraMaxima: 700,
+      modulo: ModuloAkron.estoques,
+      tituloPagina: titulo,
       children: [
-        TituloPagina(novo ? 'Novo estoque' : 'Editar estoque'),
-        AreaFeedback(resultado: _feedback),
-        if (novo || _preenchido)
+        CabecalhoPagina(
+          titulo: titulo,
+          subtitulo:
+              'Organize o local monitorado. Desativar preserva todo o histórico de sensores, leituras e alertas.',
+          modulo: ModuloAkron.estoques,
+        ),
+        AreaFeedback(resultado: _resultado),
+        if (_carregando)
+          const LinearProgressIndicator(minHeight: 2)
+        else
           SectionCard(
             child: Form(
               key: _formKey,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  TextFormField(
-                    controller: _nomeCtrl,
-                    maxLength: 100,
-                    decoration: const InputDecoration(
-                      labelText: 'Nome do estoque',
-                      hintText: 'Ex: Galpão A',
-                      counterText: '',
-                    ),
-                    validator: (v) => (v == null || v.trim().length < 3)
-                        ? 'Informe um nome com pelo menos 3 caracteres.'
-                        : null,
-                  ),
-                  const SizedBox(height: 16),
-                  TextFormField(
-                    controller: _localizacaoCtrl,
-                    maxLength: 150,
-                    decoration: const InputDecoration(
-                      labelText: 'Localização',
-                      counterText: '',
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  TextFormField(
-                    controller: _descricaoCtrl,
-                    maxLines: 3,
-                    maxLength: 2000,
-                    decoration: const InputDecoration(labelText: 'Descrição'),
-                  ),
-                  const SizedBox(height: 16),
-                  CampoSelecao<bool>(
-                    rotulo: 'Situação',
-                    valor: _ativo,
-                    itens: const [
-                      DropdownMenuItem(value: true, child: Text('Ativo')),
-                      DropdownMenuItem(value: false, child: Text('Inativo')),
+                  LinhaResponsiva(
+                    larguraMinima: 200,
+                    filhos: [
+                      TextFormField(
+                        controller: _nome,
+                        maxLength: 100,
+                        decoration: const InputDecoration(
+                          labelText: 'Nome *',
+                          counterText: '',
+                          floatingLabelBehavior: FloatingLabelBehavior.always,
+                        ),
+                        validator: (v) => (v ?? '').trim().length < 3
+                            ? 'Informe um nome com pelo menos 3 caracteres.'
+                            : null,
+                      ),
+                      TextFormField(
+                        controller: _localizacao,
+                        maxLength: 150,
+                        decoration: const InputDecoration(
+                          labelText: 'Localização',
+                          counterText: '',
+                          floatingLabelBehavior: FloatingLabelBehavior.always,
+                        ),
+                      ),
+                      TextFormField(
+                        controller: _descricao,
+                        maxLength: 2000,
+                        minLines: 1,
+                        maxLines: 4,
+                        decoration: const InputDecoration(
+                          labelText: 'Descrição',
+                          counterText: '',
+                          floatingLabelBehavior: FloatingLabelBehavior.always,
+                        ),
+                      ),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          CampoSelecao<bool>(
+                            rotulo: 'Status *',
+                            valor: _ativo,
+                            itens: const [
+                              DropdownMenuItem(
+                                value: true,
+                                child: Text('Ativo'),
+                              ),
+                              DropdownMenuItem(
+                                value: false,
+                                child: Text('Inativo'),
+                              ),
+                            ],
+                            onChanged: (v) =>
+                                setState(() => _ativo = v ?? true),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Estoques inativos não recebem novas leituras.',
+                            style: TextStyle(fontSize: 12, color: c.textoSuave),
+                          ),
+                        ],
+                      ),
                     ],
-                    onChanged: (v) => setState(() => _ativo = v ?? true),
                   ),
-                  const SizedBox(height: 22),
+                  const SizedBox(height: 18),
                   Wrap(
-                    spacing: 12,
-                    runSpacing: 8,
+                    spacing: 10,
+                    runSpacing: 10,
                     children: [
                       BotaoPrincipal(
-                        texto: novo ? 'Cadastrar estoque' : 'Salvar alterações',
+                        texto: 'Salvar estoque',
                         ocupado: _salvando,
                         aoPressionar: _salvar,
                       ),
-                      if (!novo)
-                        OutlinedButton(
-                          onPressed: _desativar,
-                          child: const Text('Desativar estoque'),
-                        ),
+                      BotaoCancelar(padrao: _padraoVoltar),
                     ],
                   ),
                 ],
               ),
             ),
           ),
-        NavRodape(
-          links: [NavRodapeLink('← Estoques', () => context.go('/estoques'))],
-        ),
+        if (_editando && _estoque != null && _estoque!.ativo)
+          SectionCard(
+            corBorda: c.erroBorda,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Desativar',
+                  style: TextStyle(
+                    fontFamily: 'Montserrat',
+                    fontWeight: FontWeight.w600,
+                    fontSize: 16,
+                    color: c.erro,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'Desativar encerra o uso do estoque sem perder o histórico. A exclusão '
+                  'definitiva (só para estoques sem sensores, leituras ou alertas) é feita '
+                  'pelo sistema web.',
+                  style: TextStyle(
+                    color: c.textoSuave,
+                    fontSize: 13.5,
+                    height: 1.5,
+                  ),
+                ),
+                if (_confirmandoDesativacao) ...[
+                  const SizedBox(height: 12),
+                  FeedbackBox.aviso(
+                    'Desativar este estoque? Ele deixa de receber leituras; sensores, '
+                    'leituras e alertas são preservados.',
+                  ),
+                ],
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    if (!_confirmandoDesativacao)
+                      OutlinedButton(
+                        onPressed: () =>
+                            setState(() => _confirmandoDesativacao = true),
+                        child: const Text('Desativar estoque'),
+                      )
+                    else ...[
+                      BotaoPerigo(
+                        texto: 'Confirmar desativação',
+                        ocupado: _desativando,
+                        aoPressionar: _desativar,
+                      ),
+                      OutlinedButton(
+                        onPressed: () =>
+                            setState(() => _confirmandoDesativacao = false),
+                        child: const Text('Cancelar'),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
       ],
     );
   }

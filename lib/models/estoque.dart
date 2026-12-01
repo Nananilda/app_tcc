@@ -53,9 +53,16 @@ class Estoque {
   final List<String> sensoresSemComunicacaoNomes;
   final int sensoresCriticos;
   final int sensoresAtencao;
+
+  /// Sensores com leitura válida e recente usados na avaliação ambiental.
+  final int sensoresAvaliados;
   final int alertasAtivos;
   final int alertasCriticosPendentes;
   final DateTime? ultimaLeitura;
+
+  /// Estoque criado pelo gerador de demonstração (`sql/demonstracao.php`).
+  final bool demonstracao;
+  final DateTime? criadoEm;
 
   const Estoque({
     required this.id,
@@ -73,10 +80,17 @@ class Estoque {
     this.sensoresSemComunicacaoNomes = const [],
     this.sensoresCriticos = 0,
     this.sensoresAtencao = 0,
+    this.sensoresAvaliados = 0,
     this.alertasAtivos = 0,
     this.alertasCriticosPendentes = 0,
     this.ultimaLeitura,
+    this.demonstracao = false,
+    this.criadoEm,
   });
+
+  /// Texto da comunicação (o do servidor, quando houver).
+  String get comunicacaoTexto =>
+      comunicacaoRotulo.isEmpty ? comunicacao.label : comunicacaoRotulo;
 
   // Igualdade por id: os seletores (Dropdown) comparam o item escolhido com a
   // lista recarregada, que traz novas instâncias do mesmo estoque.
@@ -114,9 +128,13 @@ class Estoque {
       ],
       sensoresCriticos: _inteiro(json['sensores_criticos']),
       sensoresAtencao: _inteiro(json['sensores_atencao']),
+      sensoresAvaliados: _inteiro(json['sensores_avaliados']),
       alertasAtivos: _inteiro(json['alertas_ativos']),
       alertasCriticosPendentes: _inteiro(json['alertas_criticos_pendentes']),
       ultimaLeitura: DateTime.tryParse('${json['ultima_leitura'] ?? ''}'),
+      demonstracao:
+          json['demonstracao'] == true || '${json['demonstracao']}' == '1',
+      criadoEm: DateTime.tryParse('${json['criado_em'] ?? ''}'),
     );
   }
 }

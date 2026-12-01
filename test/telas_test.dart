@@ -1,408 +1,391 @@
-import 'package:app_tcc/state/tema_controller.dart';
-import 'package:app_tcc/theme/cores.dart';
-import 'package:app_tcc/widgets/akron_logo.dart';
+import 'package:app_tcc/screens/dashboard/dashboard_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'apoio/app_de_teste.dart';
+import 'apoio/servidor_falso.dart';
 
-/// Testes de tela: o app inteiro roda dentro do teste, conversando com o
-/// ServidorFalso no lugar da API PHP.
+/// O app inteiro rodando com o servidor simulado: login, painel (central de
+/// módulos), navegação com a trilha "Painel / Grupo / Página", Configurações
+/// pessoais e gestão de usuários — como no sistema web (revisão 4.0).
 void main() {
   setUpAll(carregarFontesDoApp);
 
-  /// Cor de fundo atual das telas (muda com o tema).
-  Color fundoDaTela(WidgetTester tester) => Theme.of(
-    tester.element(find.byType(Scaffold).first),
-  ).scaffoldBackgroundColor;
+  /// Vai direto a um endereço do app (como abrir o link no navegador).
+  Future<void> irPara(WidgetTester tester, String rota) async {
+    GoRouter.of(tester.element(find.byType(Scaffold).first)).go(rota);
+    await tester.pumpAndSettle();
+  }
 
-  group('Login e identidade visual', () {
-    testWidgets('mostra a logo ÁKRON, o formulário e o botão de tema', (
+  group('Login', () {
+    testWidgets('mostra a marca, o formulário, o servidor e a versão', (
       tester,
     ) async {
       await abrirApp(tester);
-
-      expect(find.byType(AkronLogo), findsOneWidget);
-      expect(find.bySemanticsLabel('ÁKRON'), findsWidgets);
-      expect(find.text('AUTENTICAÇÃO'), findsOneWidget);
-      expect(find.text('AUTENTICAR ACESSO'), findsOneWidget);
-      expect(find.byTooltip('Mudar para o tema escuro'), findsOneWidget);
-    });
-
-    testWidgets('campos vazios mostram os avisos de preenchimento', (
-      tester,
-    ) async {
-      final app = await abrirApp(tester);
-
-      await tester.tap(find.text('AUTENTICAR ACESSO'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Informe o login.'), findsOneWidget);
-      expect(find.text('Informe a senha.'), findsOneWidget);
+      expect(find.text('Entrar no ÁKRON'), findsOneWidget);
+      expect(find.text('Acompanhe os seus estoques.'), findsOneWidget);
+      expect(find.text('Usuário'), findsOneWidget);
+      expect(find.text('Senha'), findsOneWidget);
       expect(
-        app.servidor.chamadasA('login.php'),
-        isEmpty,
-        reason: 'nada é enviado com campos vazios',
-      );
-    });
-
-    testWidgets(
-      'senha errada exibe a mensagem do servidor e continua no login',
-      (tester) async {
-        await abrirApp(tester);
-
-        await entrar(tester, 'admin', senha: 'errada');
-
-        expect(find.text('Login ou senha inválidos.'), findsOneWidget);
-        expect(find.text('AUTENTICAÇÃO'), findsOneWidget);
-      },
-    );
-
-    testWidgets('servidor fora do ar explica o que fazer', (tester) async {
-      final app = await abrirApp(tester);
-      app.servidor.semConexao = true;
-
-      await entrar(tester, 'admin');
-
-      expect(
-        find.textContaining('Não foi possível conectar ao servidor'),
+        find.text('Visão de ponta a ponta para sua operação'),
         findsOneWidget,
       );
+      expect(
+        find.text('Acesso restrito a usuários autorizados.'),
+        findsOneWidget,
+      );
+      expect(find.text('Servidor'), findsOneWidget);
+      expect(find.textContaining('Conectado a'), findsOneWidget);
+      expect(find.text('Versão 3.1'), findsOneWidget);
+      // O botão de tema saiu do login (agora fica em Configurações pessoais).
+      expect(find.byTooltip('Mudar para o tema escuro'), findsNothing);
     });
-  });
 
-  group('Tema claro e escuro', () {
-    testWidgets('segue o modo do aparelho quando a pessoa ainda não escolheu', (
-      tester,
-    ) async {
-      await abrirApp(tester, sistema: Brightness.dark);
-      expect(fundoDaTela(tester), AkronCores.escuro.fundo);
+    testWidgets('o "?" abre e fecha a explicação do sistema', (tester) async {
+      await abrirApp(tester);
+      await tester.tap(find.bySemanticsLabel('Sobre o ÁKRON'));
+      await tester.pumpAndSettle();
+      expect(find.text('Conheça o ÁKRON'), findsOneWidget);
+      await tester.tap(find.text('Fechar explicação'));
+      await tester.pumpAndSettle();
+      expect(find.text('Conheça o ÁKRON'), findsNothing);
     });
 
-    testWidgets(
-      'o botão alterna o tema na hora e grava a escolha no aparelho',
-      (tester) async {
-        final app = await abrirApp(tester); // aparelho no modo claro
-        expect(fundoDaTela(tester), AkronCores.claro.fundo);
+    testWidgets('campos vazios, senha errada e conta inativa', (tester) async {
+      await abrirApp(tester);
+      await tester.tap(find.text('Entrar'));
+      await tester.pumpAndSettle();
+      expect(find.text('Preencha todos os campos.'), findsOneWidget);
 
-        await tester.tap(find.byTooltip('Mudar para o tema escuro'));
-        await tester.pumpAndSettle();
+      await entrar(tester, 'admin', senha: 'errada');
+      expect(find.text('Login ou senha inválidos.'), findsOneWidget);
 
-        expect(fundoDaTela(tester), AkronCores.escuro.fundo);
-        expect(find.byTooltip('Mudar para o tema claro'), findsOneWidget);
-        expect(app.tema.modo, ThemeMode.dark);
-        expect(
-          (await SharedPreferences.getInstance()).getString('akron_tema'),
-          'escuro',
-        );
-
-        await tester.tap(find.byTooltip('Mudar para o tema claro'));
-        await tester.pumpAndSettle();
-        expect(fundoDaTela(tester), AkronCores.claro.fundo);
-      },
-    );
-
-    testWidgets(
-      'a escolha gravada no aparelho vale na próxima abertura do app',
-      (tester) async {
-        await abrirApp(tester);
-        await tester.tap(find.byTooltip('Mudar para o tema escuro'));
-        await tester.pumpAndSettle();
-
-        // "Reabrir o app": um controller novo lê o que ficou gravado
-        final reaberto = await TemaController.carregar();
-        expect(reaberto.modo, ThemeMode.dark);
-      },
-    );
+      await entrar(tester, 'joao.silva');
+      expect(find.textContaining('Conta inativa'), findsOneWidget);
+    });
   });
 
   group('Painel', () {
-    testWidgets('administrador vê os números e todos os atalhos', (
+    testWidgets('administrador: indicadores, módulos e alertas recentes', (
       tester,
     ) async {
       await abrirApp(tester);
       await entrar(tester, 'admin');
 
-      expect(find.text('Painel'), findsOneWidget);
-      expect(find.text('6 / 7'), findsOneWidget);
-      expect(find.text('5'), findsOneWidget);
-      expect(find.text('09/10/2026 14:30'), findsOneWidget);
-      expect(find.textContaining('Admin de Testes'), findsOneWidget);
-
-      for (final atalho in [
-        'Gráficos de Sensores',
-        'Alertas',
-        'Relatórios',
-        'Consulta de Sensores',
-        'Gestão de Sensores',
-        'Gestão de Cadastro',
+      expect(find.byType(DashboardScreen), findsOneWidget);
+      expect(find.text('Painel do ÁKRON'), findsOneWidget);
+      expect(
+        find.textContaining(', ADMIN'),
+        findsOneWidget,
+        reason: 'saudação com o primeiro nome',
+      );
+      for (final indicador in [
+        'Alertas ativos',
+        'Estoques com irregularidade',
+        'Falhas de comunicação',
+        'Sensores online',
+        'Estoques cadastrados',
       ]) {
-        expect(find.text(atalho), findsOneWidget, reason: atalho);
+        expect(find.text(indicador), findsOneWidget);
       }
+      expect(find.textContaining('Última leitura recebida'), findsOneWidget);
+      for (final grupo in ['MONITORAMENTO', 'GESTÃO', 'PESSOAL']) {
+        expect(find.text(grupo), findsOneWidget);
+      }
+      for (final modulo in [
+        'Gráficos de sensores',
+        'Relatórios',
+        'Consulta de sensores',
+        'Gestão de estoques',
+        'Gestão de sensores',
+        'Gestão de usuários',
+        'Configurações pessoais',
+        'Alertas recentes',
+      ]) {
+        expect(find.text(modulo), findsOneWidget, reason: modulo);
+      }
+      expect(
+        find.text('Temperatura acima do limite crítico de 35 °C'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Admin de Testes'),
+        findsOneWidget,
+        reason: 'conta no cabeçalho',
+      );
     });
 
-    testWidgets('funcionário não vê as áreas de administração', (tester) async {
+    testWidgets('usuário comum não vê a gestão de sensores e de usuários', (
+      tester,
+    ) async {
       await abrirApp(tester);
       await entrar(tester, 'maria.souza');
+      expect(find.text('Gestão de estoques'), findsOneWidget);
+      expect(find.text('Gestão de sensores'), findsNothing);
+      expect(find.text('Gestão de usuários'), findsNothing);
 
-      expect(find.text('Painel'), findsOneWidget);
-      expect(find.text('Consulta de Sensores'), findsOneWidget);
-      expect(find.text('Gestão de Sensores'), findsNothing);
-      expect(find.text('Gestão de Cadastro'), findsNothing);
+      // Endereço de administrador digitado à mão volta ao painel.
+      await irPara(tester, '/usuarios');
+      expect(find.byType(DashboardScreen), findsOneWidget);
+      await irPara(tester, '/sensores/gestao');
+      expect(find.text('Consulta de sensores'), findsWidgets);
     });
 
-    testWidgets(
-      'funcionário que digita o endereço de /usuarios volta ao painel',
-      (tester) async {
-        await abrirApp(tester);
-        await entrar(tester, 'maria.souza');
-
-        GoRouter.of(
-          tester.element(find.byType(Scaffold).first),
-        ).go('/usuarios');
-        await tester.pumpAndSettle();
-
-        expect(find.text('Gestão de Usuários'), findsNothing);
-        expect(find.text('Painel'), findsOneWidget);
-      },
-    );
-
-    testWidgets('cabe numa tela de celular sem estourar o layout', (
-      tester,
-    ) async {
-      await abrirApp(tester, tamanho: const Size(360, 780));
-      await entrar(tester, 'admin');
-
-      expect(find.text('Painel'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('sair volta ao login', (tester) async {
-      await abrirApp(tester);
-      await entrar(tester, 'admin');
-
-      await tester.tap(find.text('Sair'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('AUTENTICAR ACESSO'), findsOneWidget);
-    });
-
-    testWidgets('sessão que caiu no servidor leva ao login com aviso', (
+    testWidgets('filtro de estoque consulta o painel daquele estoque', (
       tester,
     ) async {
       final app = await abrirApp(tester);
       await entrar(tester, 'admin');
-
-      GoRouter.of(
-        tester.element(find.byType(Scaffold).first),
-      ).go('/usuarios/editar');
+      await tester.tap(find.text('Todos os autorizados'));
       await tester.pumpAndSettle();
-      app.servidor.sessaoExpirada = true;
-
-      await tester.enterText(find.byType(TextField).first, 'maria.souza');
-      await tester.tap(find.text('Buscar'));
+      await tester.tap(find.text('Depósito Vazio').last);
       await tester.pumpAndSettle();
-
-      expect(find.text('AUTENTICAR ACESSO'), findsOneWidget);
       expect(
-        find.text('Sessão expirada. Faça login novamente.'),
+        app.servidor.chamadasA('dashboard.php').last.query['estoque_id'],
+        '2',
+      );
+    });
+  });
+
+  group('Navegação', () {
+    testWidgets('módulo abre com a trilha; Voltar e "Painel" retornam', (
+      tester,
+    ) async {
+      await abrirApp(tester);
+      await entrar(tester, 'admin');
+
+      await tocar(tester, find.text('Relatórios'));
+      expect(
+        find.text('Monitoramento'),
+        findsOneWidget,
+        reason: 'grupo na trilha',
+      );
+      expect(
+        find.text(
+          'Analise o período e exporte todos os registros dos estoques autorizados.',
+        ),
+        findsOneWidget,
+      );
+
+      await tocar(tester, find.text('Voltar'));
+      expect(find.byType(DashboardScreen), findsOneWidget);
+
+      await tocar(tester, find.text('Gestão de estoques'));
+      expect(find.text('Gestão'), findsOneWidget);
+      await tocar(tester, find.text('Painel'));
+      expect(find.byType(DashboardScreen), findsOneWidget);
+    });
+
+    testWidgets('Sair volta ao login com o aviso', (tester) async {
+      await abrirApp(tester);
+      await entrar(tester, 'admin');
+      await tester.tap(find.text('Sair'));
+      await tester.pumpAndSettle();
+      expect(find.text('Entrar no ÁKRON'), findsOneWidget);
+      expect(find.text('Você saiu do sistema.'), findsOneWidget);
+    });
+
+    testWidgets('sessão expirada volta ao login com o motivo', (tester) async {
+      final app = await abrirApp(tester);
+      await entrar(tester, 'admin');
+      app.servidor.sessaoExpirada = true;
+      await tocar(tester, find.text('Gestão de estoques'));
+      expect(find.text('Entrar no ÁKRON'), findsOneWidget);
+      expect(find.textContaining('Sessão expirada'), findsOneWidget);
+    });
+  });
+
+  group('Configurações pessoais', () {
+    testWidgets('perfil, aparência, segurança e acessos', (tester) async {
+      final app = await abrirApp(tester);
+      await entrar(tester, 'admin');
+      await tocar(tester, find.text('Configurações pessoais'));
+
+      for (final secao in ['Perfil', 'Aparência', 'Segurança', 'Acessos']) {
+        expect(find.text(secao), findsWidgets);
+      }
+      expect(find.text('Alterar foto'), findsOneWidget);
+      expect(
+        find.text(
+          'Administradores têm acesso a todos os estoques cadastrados.',
+        ),
+        findsOneWidget,
+      );
+
+      // Tema: aplicado e salvo na hora.
+      await tocar(tester, find.bySemanticsLabel(RegExp('Tema Escuro')));
+      expect(app.tema.modo, ThemeMode.dark);
+      expect(app.servidor.chamadasA('conta.php').last.corpo, {
+        'acao': 'tema',
+        'tema': 'escuro',
+      });
+
+      // Nome: salvo pelo botão e refletido no cabeçalho.
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Nome completo *'),
+        'Admin Renomeado',
+      );
+      await tocar(tester, find.text('Salvar alterações'));
+      expect(find.text('Sua conta foi atualizada.'), findsOneWidget);
+      expect(find.text('Admin Renomeado'), findsWidgets);
+    });
+
+    testWidgets('senha atual errada mostra o erro do servidor', (tester) async {
+      await abrirApp(tester);
+      await entrar(tester, 'maria.souza');
+      await tocar(tester, find.text('Configurações pessoais'));
+      await tocar(tester, find.text('Alterar senha'));
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Senha atual'),
+        'errada',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Nova senha'),
+        'Nova@12345',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Confirmar nova senha'),
+        'Nova@12345',
+      );
+      await tocar(tester, find.text('Salvar alterações'));
+      expect(find.text('A senha atual não confere.'), findsOneWidget);
+      expect(
+        find.text(
+          'Somente um administrador pode alterar os estoques autorizados.',
+        ),
         findsOneWidget,
       );
     });
   });
 
-  group('Gestão de usuários', () {
-    Future<AppDeTeste> comoAdmin(WidgetTester tester, {Size? tamanho}) async {
-      final app = await abrirApp(
-        tester,
-        tamanho: tamanho ?? const Size(1280, 1000),
-      );
-      await entrar(tester, 'admin');
-      await tocar(tester, find.text('Gestão de Cadastro'));
-      return app;
-    }
-
-    testWidgets('o menu leva às três ações', (tester) async {
-      await comoAdmin(tester);
-
-      expect(find.text('Gestão de Usuários'), findsOneWidget);
-      for (final item in [
-        'Realizar Cadastro',
-        'Editar Usuário',
-        'Desativar Cadastro',
-      ]) {
-        expect(find.text(item), findsOneWidget, reason: item);
-      }
-
-      await tester.tap(find.text('Editar Usuário'));
-      await tester.pumpAndSettle();
-      expect(
-        find.text('Busque um usuário pelo login e edite suas informações.'),
-        findsOneWidget,
-      );
-    });
-
-    testWidgets(
-      'cadastro: campos obrigatórios, erro do servidor e sucesso limpam/mantêm o formulário',
-      (tester) async {
-        final app = await comoAdmin(tester);
-        await tester.tap(find.text('Realizar Cadastro'));
-        await tester.pumpAndSettle();
-
-        // 1) tudo vazio → avisos nos 4 campos, nada enviado
-        await tocar(tester, find.text('Cadastrar Usuário'));
-        expect(find.text('Campo obrigatório.'), findsNWidgets(4));
-        expect(app.servidor.chamadasA('usuarios.php'), isEmpty);
-
-        // 2) senhas diferentes → o servidor recusa e o formulário continua preenchido
-        await digitar(tester, 'Nome Completo *', 'Ana Lima');
-        await digitar(tester, 'Login *', 'ana.lima');
-        await digitar(tester, 'Senha *', 'Abc@1234');
-        await digitar(tester, 'Confirmar Senha *', 'diferente');
-        await tocar(tester, find.text('Cadastrar Usuário'));
-
-        expect(
-          find.text('A confirmação da senha não confere.'),
-          findsOneWidget,
-        );
-        expect(find.widgetWithText(TextFormField, 'Ana Lima'), findsOneWidget);
-
-        // 3) corrige e escolhe o perfil Administrador
-        await digitar(tester, 'Confirmar Senha *', 'Abc@1234');
-        await tocar(tester, find.text('Funcionário').first);
-        await tocar(tester, find.text('Administrador').last);
-        expect(find.textContaining('Acesso: Total'), findsOneWidget);
-        await tocar(tester, find.text('Cadastrar Usuário'));
-
-        expect(find.text('Usuário cadastrado com sucesso!'), findsOneWidget);
-        final corpo = app.servidor.chamadasA('usuarios.php').last.corpo;
-        expect(corpo['tipo'], 'admin');
-        expect(corpo['status'], 'ativo');
-        expect(app.servidor.usuarios['ana.lima']!['tipo'], 'admin');
-
-        // formulário limpo e perfil de volta ao padrão para o próximo cadastro
-        expect(find.widgetWithText(TextFormField, 'Ana Lima'), findsNothing);
-        expect(find.textContaining('Acesso: Visualização'), findsOneWidget);
-      },
-    );
-
-    testWidgets('editar: busca, altera e confirma o que foi salvo', (
+  group('Usuários', () {
+    testWidgets('lista em cartões e protege o administrador principal', (
       tester,
     ) async {
-      final app = await comoAdmin(tester);
-      await tester.tap(find.text('Editar Usuário'));
-      await tester.pumpAndSettle();
-
-      // login inexistente
-      await tester.enterText(find.byType(TextField).first, 'ninguem');
-      await tester.tap(find.text('Buscar'));
-      await tester.pumpAndSettle();
-      expect(
-        find.text('Usuário não encontrado com este login.'),
-        findsOneWidget,
-      );
-      expect(find.text('Editar dados'), findsNothing);
-
-      // login existente → formulário preenchido
-      await tester.enterText(find.byType(TextField).first, 'maria.souza');
-      await tester.tap(find.text('Buscar'));
-      await tester.pumpAndSettle();
-      expect(find.text('Editar dados'), findsOneWidget);
-      expect(find.widgetWithText(TextFormField, 'Maria Souza'), findsOneWidget);
-      expect(find.text('Usuário não encontrado com este login.'), findsNothing);
-
-      await digitar(tester, 'Nome Completo *', 'Maria Souza Lima');
-      await tocar(tester, find.text('Salvar Alterações'));
-
-      expect(find.text('Usuário atualizado com sucesso!'), findsOneWidget);
-      final corpo = app.servidor
-          .chamadasA('usuarios.php')
-          .lastWhere((r) => r.metodo == 'POST')
-          .corpo;
-      expect(corpo['acao'], 'atualizar');
-      expect(corpo['id'], 2);
-      expect(corpo['nome'], 'Maria Souza Lima');
-      expect(corpo['senha'], ''); // senha em branco = manter a atual
-      expect(app.servidor.usuarios['maria.souza']!['nome'], 'Maria Souza Lima');
+      await abrirApp(tester);
+      await entrar(tester, 'admin');
+      await tocar(tester, find.text('Gestão de usuários'));
+      expect(find.text('Usuários'), findsWidgets);
+      expect(find.text('Maria Souza'), findsOneWidget);
+      expect(find.text('maria.souza · Usuário'), findsOneWidget);
+      expect(find.text('Estoques: Galpão A'), findsOneWidget);
+      expect(find.text('Administrador principal protegido.'), findsOneWidget);
+      expect(find.text('Minha conta'), findsOneWidget);
     });
 
-    testWidgets(
-      'excluir: exige buscar, continuar e confirmar; não deixa excluir a si mesmo',
-      (tester) async {
-        final app = await comoAdmin(tester);
-        await tester.tap(find.text('Desativar Cadastro'));
-        await tester.pumpAndSettle();
+    testWidgets('cadastra com estoque autorizado e volta à lista', (
+      tester,
+    ) async {
+      final app = await abrirApp(tester);
+      await entrar(tester, 'admin');
+      await tocar(tester, find.text('Gestão de usuários'));
+      await tocar(tester, find.text('Cadastrar usuário'));
 
-        // a própria conta é recusada logo na busca
-        await tester.enterText(find.byType(TextField).first, 'admin');
-        await tester.tap(find.text('Buscar'));
-        await tester.pumpAndSettle();
-        expect(
-          find.text('Você não pode desativar sua própria conta.'),
-          findsOneWidget,
-        );
-        expect(find.text('Usuário encontrado'), findsNothing);
+      // Sem preencher: o formulário aponta os campos.
+      final botaoCadastrar = find.widgetWithText(
+        ElevatedButton,
+        'Cadastrar usuário',
+      );
+      await tocar(tester, botaoCadastrar);
+      expect(find.text('Informe o nome completo.'), findsOneWidget);
 
-        // outra conta: 1) encontrada
-        await tester.enterText(find.byType(TextField).first, 'maria.souza');
-        await tester.tap(find.text('Buscar'));
-        await tester.pumpAndSettle();
-        expect(find.text('Usuário encontrado'), findsOneWidget);
-        expect(find.text('Maria Souza'), findsOneWidget);
-        expect(find.text('Funcionário'), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Nome Completo *'),
+        'Carlos Lima',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Login *'),
+        'carlos.lima',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Senha *'),
+        'Teste@12345',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Confirmar Senha *'),
+        'Teste@12345',
+      );
+      await tocar(tester, find.bySemanticsLabel(RegExp('^Galpão A')));
+      await tocar(tester, botaoCadastrar);
 
-        // 2) pede para continuar
-        await tocar(tester, find.text('Continuar para exclusão'));
-        expect(find.text('Confirmar exclusão'), findsOneWidget);
-        expect(find.text('Esta ação é irreversível!'), findsOneWidget);
-        expect(
-          app.servidor.usuarios.containsKey('maria.souza'),
-          isTrue,
-          reason: 'ainda não excluiu',
-        );
+      expect(find.text('Usuário cadastrado com sucesso!'), findsOneWidget);
+      expect(find.text('Carlos Lima'), findsOneWidget);
+      final corpo = app.servidor
+          .chamadasA('usuarios.php')
+          .where((c) => c.metodo == 'POST')
+          .last
+          .corpo;
+      expect(corpo['estoque_ids'], [1]);
+    });
 
-        // desistir volta ao início sem excluir
-        await tocar(tester, find.text('Não, cancelar'));
-        expect(find.text('Confirmar exclusão'), findsNothing);
-        expect(app.servidor.usuarios.containsKey('maria.souza'), isTrue);
+    testWidgets('edita e desativa com confirmação em duas etapas', (
+      tester,
+    ) async {
+      await abrirApp(tester);
+      await entrar(tester, 'admin');
+      await tocar(tester, find.text('Gestão de usuários'));
 
-        // 3) confirma de verdade
-        await tester.enterText(find.byType(TextField).first, 'maria.souza');
-        await tester.tap(find.text('Buscar'));
-        await tester.pumpAndSettle();
-        await tocar(tester, find.text('Continuar para exclusão'));
-        await tocar(tester, find.text('Sim, desativar usuário'));
+      await tocar(tester, find.text('Editar').first);
+      expect(find.text('Editar usuário'), findsWidgets);
+      expect(find.text('Nova senha (opcional)'.toUpperCase()), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Nome Completo *'),
+        'Maria S. Souza',
+      );
+      await tocar(tester, find.text('Salvar alterações'));
+      expect(find.text('Usuário atualizado com sucesso!'), findsOneWidget);
+      expect(find.text('Maria S. Souza'), findsOneWidget);
 
-        expect(find.text('Usuário excluído com sucesso!'), findsOneWidget);
-        expect(app.servidor.usuarios.containsKey('maria.souza'), isFalse);
-        expect(find.text('Confirmar exclusão'), findsNothing);
-      },
-    );
+      await tocar(tester, find.text('Desativar').first);
+      expect(find.text('Desativar usuário'), findsWidgets);
+      await tocar(
+        tester,
+        find.widgetWithText(FilledButton, 'Desativar usuário'),
+      );
+      expect(
+        find.textContaining('O acesso ao sistema será bloqueado'),
+        findsOneWidget,
+      );
+      await tocar(tester, find.text('Confirmar desativação'));
+      expect(
+        find.text('Usuário desativado. O histórico foi preservado.'),
+        findsOneWidget,
+      );
+      // Maria agora está inativa (além do João, que já era).
+      expect(find.text('Inativo'), findsNWidgets(2));
+    });
+  });
 
-    testWidgets(
-      'formulários cabem em tela de celular, tema escuro, sem estourar',
-      (tester) async {
-        await comoAdmin(tester, tamanho: const Size(360, 780));
-        await tester.tap(find.byTooltip('Mudar para o tema escuro'));
-        await tester.pumpAndSettle();
+  group('Celular', () {
+    for (final escuro in [false, true]) {
+      testWidgets(
+        'painel, configurações e usuários cabem na tela (${escuro ? 'escuro' : 'claro'})',
+        (tester) async {
+          await abrirApp(
+            tester,
+            tamanho: const Size(390, 844),
+            sistema: escuro ? Brightness.dark : Brightness.light,
+          );
+          expect(find.text('Entrar no ÁKRON'), findsOneWidget);
+          await entrar(tester, 'admin');
+          expect(find.text('Painel do ÁKRON'), findsOneWidget);
+          await tocar(tester, find.text('Configurações pessoais'));
+          expect(find.text('Alterar foto'), findsOneWidget);
+          await irPara(tester, '/usuarios');
+          expect(find.text('Cadastrar usuário'), findsOneWidget);
+          await irPara(tester, '/usuarios/cadastro');
+          expect(find.text('Estoques autorizados'), findsOneWidget);
+          // Erros de layout (overflow) fazem o teste falhar automaticamente.
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  });
 
-        for (final destino in [
-          'Realizar Cadastro',
-          'Editar Usuário',
-          'Desativar Cadastro',
-        ]) {
-          await tester.tap(find.text(destino));
-          await tester.pumpAndSettle();
-          expect(tester.takeException(), isNull, reason: destino);
-
-          GoRouter.of(
-            tester.element(find.byType(Scaffold).first),
-          ).go('/usuarios');
-          await tester.pumpAndSettle();
-        }
-      },
-    );
+  testWidgets('servidor simulado responde como a API real', (tester) async {
+    final servidor = ServidorFalso();
+    final app = await abrirApp(tester, servidor: servidor);
+    expect(app.servidor.chamadasA('status.php'), isNotEmpty);
   });
 }

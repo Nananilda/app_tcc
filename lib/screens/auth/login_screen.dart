@@ -9,9 +9,12 @@ import '../../widgets/botoes.dart';
 import '../../widgets/conexao_servidor.dart';
 import '../../widgets/feedback_box.dart';
 import '../../widgets/section_card.dart';
-import '../../widgets/tema_botao.dart';
+import '../../widgets/tela_padrao.dart';
 
-/// Tela de autenticação — equivale a index.php do sistema web.
+/// Tela de login — equivale a index.php do sistema web (revisão 4.0): marca
+/// centralizada, cartão "Entrar no ÁKRON", ajuda "?" e as informações do
+/// sistema no canto. Exclusivo do app: o indicador e o botão "Servidor", para
+/// apontar o app para o endereço do sistema web.
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -26,7 +29,7 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _senhaVisivel = false;
   bool _carregando = false;
   String? _erro;
-  String? _aviso; // ex.: "Sessão expirada. Faça login novamente."
+  String? _aviso; // ex.: "Sua sessão expirou. Entre novamente."
 
   @override
   void initState() {
@@ -44,8 +47,12 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
-  Future<void> _autenticar() async {
-    if (!_formKey.currentState!.validate() || _carregando) return;
+  Future<void> _entrar() async {
+    if (_carregando) return;
+    if (!_formKey.currentState!.validate()) {
+      setState(() => _erro = 'Preencha todos os campos.');
+      return;
+    }
 
     setState(() {
       _carregando = true;
@@ -70,11 +77,86 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  void _mostrarAjuda() {
+    showDialog<void>(
+      context: context,
+      builder: (contexto) {
+        final c = contexto.cores;
+        final estilo = TextStyle(
+          color: c.textoSuave,
+          height: 1.5,
+          fontSize: 14,
+        );
+        return AlertDialog(
+          title: const Text('Conheça o ÁKRON'),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Monitore as condições ambientais dos seus estoques por meio de sensores conectados.',
+                  style: estilo,
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'Acompanhe temperatura, umidade, qualidade do ar e índice UV, consulte históricos e relatórios e receba alertas quando as medições ultrapassarem os limites configurados.',
+                  style: estilo,
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'Por segurança, após 5 tentativas de acesso malsucedidas em 15 minutos o acesso é bloqueado temporariamente e liberado automaticamente depois desse período.',
+                  style: estilo,
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            ElevatedButton(
+              onPressed: () => Navigator.of(contexto).pop(),
+              child: const Text('Fechar explicação'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.cores;
     final textos = Theme.of(context).textTheme;
-    final largo = MediaQuery.sizeOf(context).width >= 720;
+    final largura = MediaQuery.sizeOf(context).width;
+    final largo = largura >= 760;
+
+    final infoSistema = Column(
+      crossAxisAlignment: largo
+          ? CrossAxisAlignment.end
+          : CrossAxisAlignment.center,
+      children: [
+        Text(
+          'ÁKRON',
+          style: TextStyle(
+            fontFamily: 'Montserrat',
+            fontWeight: FontWeight.w700,
+            letterSpacing: 1,
+            color: c.texto,
+            fontSize: 13,
+          ),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          'Sistema de $descricaoSistema',
+          textAlign: largo ? TextAlign.right : TextAlign.center,
+          style: TextStyle(color: c.textoSuave, fontSize: 12.5),
+        ),
+        Text(
+          'Versão $versaoSistema',
+          style: TextStyle(color: c.textoSuave, fontSize: 12.5),
+        ),
+      ],
+    );
 
     return Scaffold(
       body: Container(
@@ -92,14 +174,13 @@ class _LoginScreenState extends State<LoginScreen> {
             children: [
               Center(
                 child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(24, 56, 24, 24),
+                  padding: EdgeInsets.fromLTRB(20, 40, 20, largo ? 40 : 24),
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 400),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        // Marca em destaque
-                        AkronLogo.completa(altura: largo ? 176 : 140),
+                        AkronLogo.completa(altura: largo ? 172 : 136),
                         const SizedBox(height: 14),
                         Text(
                           'Visão de ponta a ponta para sua operação',
@@ -110,42 +191,43 @@ class _LoginScreenState extends State<LoginScreen> {
                           ),
                         ),
                         const SizedBox(height: 26),
-
-                        // Cartão do formulário
                         SectionCard(
                           margin: EdgeInsets.zero,
-                          padding: const EdgeInsets.fromLTRB(28, 28, 28, 26),
+                          padding: const EdgeInsets.fromLTRB(26, 26, 26, 22),
                           child: Form(
                             key: _formKey,
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                Text(
-                                  'AUTENTICAÇÃO',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontFamily: 'Montserrat',
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w600,
-                                    letterSpacing: 1,
-                                    color: c.link,
+                                Semantics(
+                                  header: true,
+                                  child: Text(
+                                    'Entrar no ÁKRON',
+                                    textAlign: TextAlign.center,
+                                    style: textos.titleLarge,
                                   ),
                                 ),
-                                const SizedBox(height: 22),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Acompanhe os seus estoques.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: c.textoSuave,
+                                    fontSize: 13.5,
+                                  ),
+                                ),
+                                const SizedBox(height: 20),
                                 FeedbackBox.aviso(_aviso),
                                 if (_erro != null) FeedbackBox.erros([_erro!]),
-                                _Rotulo(
-                                  'Identificação do Usuário',
-                                  c.textoSuave,
-                                ),
-                                // O texto de exemplo ("usuario.nome") não serve de nome para leitores
-                                // de tela; o Semantics dá ao campo o nome do rótulo visível acima.
+                                _Rotulo('Usuário', c.textoSuave),
                                 Semantics(
-                                  label: 'Identificação do usuário',
+                                  label: 'Usuário',
                                   child: TextFormField(
                                     controller: _loginCtrl,
+                                    maxLength: 50,
                                     decoration: const InputDecoration(
                                       hintText: 'usuario.nome',
+                                      counterText: '',
                                     ),
                                     textInputAction: TextInputAction.next,
                                     autofillHints: const [
@@ -154,21 +236,24 @@ class _LoginScreenState extends State<LoginScreen> {
                                     autocorrect: false,
                                     validator: (v) =>
                                         (v == null || v.trim().isEmpty)
-                                        ? 'Informe o login.'
+                                        ? 'Informe o usuário.'
                                         : null,
                                   ),
                                 ),
                                 const SizedBox(height: 16),
-                                _Rotulo('Credencial de Acesso', c.textoSuave),
+                                _Rotulo('Senha', c.textoSuave),
                                 Semantics(
                                   label: 'Senha',
                                   child: TextFormField(
                                     controller: _senhaCtrl,
                                     obscureText: !_senhaVisivel,
+                                    maxLength: 128,
                                     autofillHints: const [
                                       AutofillHints.password,
                                     ],
                                     decoration: InputDecoration(
+                                      hintText: '••••••••',
+                                      counterText: '',
                                       suffixIcon: IconButton(
                                         tooltip: _senhaVisivel
                                             ? 'Ocultar senha'
@@ -184,17 +269,26 @@ class _LoginScreenState extends State<LoginScreen> {
                                         ),
                                       ),
                                     ),
-                                    onFieldSubmitted: (_) => _autenticar(),
+                                    onFieldSubmitted: (_) => _entrar(),
                                     validator: (v) => (v == null || v.isEmpty)
                                         ? 'Informe a senha.'
                                         : null,
                                   ),
                                 ),
-                                const SizedBox(height: 24),
+                                const SizedBox(height: 22),
                                 BotaoPrincipal(
-                                  texto: 'AUTENTICAR ACESSO',
+                                  texto: 'Entrar',
                                   ocupado: _carregando,
-                                  aoPressionar: _autenticar,
+                                  aoPressionar: _entrar,
+                                ),
+                                const SizedBox(height: 16),
+                                Text(
+                                  'Acesso restrito a usuários autorizados.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: c.textoFraco,
+                                  ),
                                 ),
                               ],
                             ),
@@ -202,30 +296,42 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                         const SizedBox(height: 12),
                         const ConexaoServidor(),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Acesso restrito a usuários autorizados.',
-                          style: TextStyle(fontSize: 12.5, color: c.textoFraco),
-                        ),
+                        if (!largo) ...[
+                          const SizedBox(height: 22),
+                          infoSistema,
+                          const SizedBox(height: 56),
+                        ],
                       ],
                     ),
                   ),
                 ),
               ),
-              if (largo)
-                Positioned(
-                  top: 22,
-                  left: 28,
-                  child: Text(
-                    'Sistema de Monitoramento Industrial v2.0',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: c.textoFraco,
-                      letterSpacing: 0.4,
+              if (largo) Positioned(right: 28, bottom: 22, child: infoSistema),
+              Positioned(
+                left: 16,
+                bottom: 16,
+                child: Tooltip(
+                  message: 'Sobre o ÁKRON',
+                  child: OutlinedButton(
+                    onPressed: _mostrarAjuda,
+                    style: OutlinedButton.styleFrom(
+                      shape: const CircleBorder(),
+                      minimumSize: const Size(42, 42),
+                      padding: EdgeInsets.zero,
+                      backgroundColor: c.fundoCard,
+                    ),
+                    child: Text(
+                      '?',
+                      semanticsLabel: 'Sobre o ÁKRON',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 16,
+                        color: c.texto,
+                      ),
                     ),
                   ),
                 ),
-              const Positioned(top: 10, right: 14, child: TemaBotao()),
+              ),
             ],
           ),
         ),

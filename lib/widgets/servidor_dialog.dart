@@ -42,7 +42,7 @@ class _ServidorDialogState extends State<_ServidorDialog> {
     if (!ApiConfig.urlValida(_ctrl.text)) {
       setState(
         () => _erroCampo =
-            'Informe um endereço válido, ex.: http://192.168.0.10/tcc/api',
+            'Informe um endereço válido, ex.: http://192.168.0.10/public_html/akron/api',
       );
       return;
     }
@@ -63,7 +63,7 @@ class _ServidorDialogState extends State<_ServidorDialog> {
     if (!ApiConfig.urlValida(_ctrl.text)) {
       setState(
         () => _erroCampo =
-            'Informe um endereço válido, ex.: http://192.168.0.10/tcc/api',
+            'Informe um endereço válido, ex.: http://192.168.0.10/public_html/akron/api',
       );
       return;
     }
@@ -89,8 +89,30 @@ class _ServidorDialogState extends State<_ServidorDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'Endereço da API do sistema ÁKRON (a pasta "api" do projeto web). '
-                'Use o IP do computador que roda o Apache/PHP.',
+                'Endereço da API do sistema ÁKRON (a pasta "akron/api" do projeto web). '
+                'Escolha um atalho ou digite o endereço; para o celular, use o IP '
+                'do computador que roda o XAMPP.',
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final (rotulo, endereco) in [
+                    ('Sistema publicado', ApiConfig.enderecoPublicado),
+                    ('XAMPP neste computador', ApiConfig.enderecoLocal),
+                    ('Emulador Android', ApiConfig.enderecoEmulador),
+                  ])
+                    ActionChip(
+                      label: Text(rotulo),
+                      tooltip: endereco,
+                      onPressed: () => setState(() {
+                        _ctrl.text = endereco;
+                        _resultado = null;
+                        _erroCampo = null;
+                      }),
+                    ),
+                ],
               ),
               const SizedBox(height: 16),
               TextField(
@@ -99,7 +121,7 @@ class _ServidorDialogState extends State<_ServidorDialog> {
                 autocorrect: false,
                 decoration: InputDecoration(
                   labelText: 'Endereço da API',
-                  hintText: 'http://192.168.0.10/tcc/api',
+                  hintText: 'http://192.168.0.10/public_html/akron/api',
                   errorText: _erroCampo,
                 ),
                 onSubmitted: (_) => _testar(),
@@ -115,7 +137,7 @@ class _ServidorDialogState extends State<_ServidorDialog> {
                     ? FeedbackBox.sucesso(_resultado!.mensagem)
                     : FeedbackBox.erros([_resultado!.mensagem]),
               Text(
-                'Padrão desta plataforma: ${ApiConfig.padrao}',
+                'Padrão: ${ApiConfig.padrao}',
                 style: TextStyle(fontSize: 12, color: c.textoFraco),
               ),
             ],

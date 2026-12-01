@@ -1,10 +1,8 @@
-import 'dart:convert';
-import 'dart:typed_data';
-
 import 'package:flutter/foundation.dart';
 
 import '../models/alerta.dart';
 import '../models/estoque.dart';
+import '../models/filtros.dart';
 import '../models/leitura.dart';
 import '../models/painel.dart';
 import '../models/sensor.dart';
@@ -44,8 +42,8 @@ class StatusServidor {
 }
 
 /// Estado global do app: sessão do usuário logado e cache local dos dados
-/// vindos da API (api/*.php), que por sua vez lê/escreve no MySQL (banco_tcc)
-/// através do PHP — o app nunca acessa o banco diretamente.
+/// vindos da API (api/*.php), que por sua vez lê/escreve no MySQL através do
+/// PHP — o app nunca acessa o banco diretamente.
 class AppState extends ChangeNotifier {
   AppState({ApiService? api}) : _api = api ?? ApiService();
 
@@ -56,9 +54,20 @@ class AppState extends ChangeNotifier {
   Usuario? _usuarioLogado;
   String? _avisoLogin;
 
+  /// Avisa o roteador SOMENTE quando a sessão muda (entrou, saiu, caiu ou o
+  /// perfil mudou). Se o roteador ouvisse o AppState inteiro, cada
+  /// carregamento de dados recriaria as telas abertas (formulários perderiam
+  /// o que foi digitado e o "voltar" depois de salvar não funcionaria).
+  final ValueNotifier<int> mudancaDeSessao = ValueNotifier(0);
+
+  void _avisarMudancaDeSessao() => mudancaDeSessao.value++;
+
   Usuario? get usuarioLogado => _usuarioLogado;
   bool get estaLogado => _usuarioLogado != null;
   bool get ehAdmin => _usuarioLogado?.tipo == TipoUsuario.admin;
+
+  /// Foto do perfil do usuário logado (PNG), ou nulo.
+  Uint8List? get fotoPerfil => _usuarioLogado?.foto;
 
   /// Mensagem a mostrar na tela de login (ex.: "Sessão expirada").
   String? get avisoLogin => _avisoLogin;
@@ -73,7 +82,7 @@ class AppState extends ChangeNotifier {
   Future<ResultadoOperacao> login(String login, String senha) async {
     final loginLimpo = login.trim();
     if (loginLimpo.isEmpty || senha.isEmpty) {
-      return const ResultadoOperacao(erros: ['Credenciais inválidas.']);
+      return const ResultadoOperacao(erros: ['Preencha todos os campos.']);
     }
 
     try {
@@ -90,7 +99,9 @@ class AppState extends ChangeNotifier {
       );
       _avisoLogin = null;
       notifyListeners();
-      carregarConta(); // aplica o tema da conta; falha aqui não impede o login
+      _avisarMudancaDeSessao();
+      aoCarregarTemaDaConta?.call(_usuarioLogado!.tema);
+      carregarConta(); // foto e preferências; falha aqui não impede o login
       return const ResultadoOperacao(mensagem: 'Login realizado com sucesso.');
     } on ApiException catch (e) {
       return ResultadoOperacao(erros: [e.mensagem]);
@@ -107,7 +118,7 @@ class AppState extends ChangeNotifier {
     } on ApiException {
       // Mesmo se a chamada falhar, encerramos a sessão localmente.
     }
-    _encerrarSessaoLocal();
+    _encerrarSessaoLocal(aviso: 'Você saiu do sistema.');
   }
 
   /// Limpa sessão e dados em memória e avisa o roteador (que volta ao login).
@@ -116,13 +127,26 @@ class AppState extends ChangeNotifier {
     _usuarioLogado = null;
     _avisoLogin = aviso;
     _sensores = [];
-    _alertas = [];
     _usuarios = [];
     _estoques = [];
-    _fotoPerfil = null;
-    _contagemAlertas = {};
-    _totalAlertas = 0;
+    _mensagemFlash = null;
     notifyListeners();
+    _avisarMudancaDeSessao();
+  }
+
+  // ── Mensagem de sucesso entre telas ─────────────────────────────────────
+
+  String? _mensagemFlash;
+
+  /// Guarda uma mensagem de sucesso para a próxima tela exibir (equivale a
+  /// `redirecionarComMensagem()` do web).
+  void definirMensagem(String mensagem) => _mensagemFlash = mensagem;
+
+  /// Devolve (e apaga) a mensagem guardada por [definirMensagem].
+  String? consumirMensagem() {
+    final m = _mensagemFlash;
+    _mensagemFlash = null;
+    return m;
   }
 
   // ── Servidor ────────────────────────────────────────────────────────────
@@ -171,25 +195,32 @@ class AppState extends ChangeNotifier {
 
   // ── Utilitários internos ────────────────────────────────────────────────
 
-  /// Extrai a lista de erros de uma resposta da API (ou usa [padrao]).
+  /// Extrai a lista de erros de uma resposta da API (ou usa [padrao]). O
+  /// servidor devolve `erros` como lista ou como objeto campo → mensagem.
   List<String> _erros(Map<String, dynamic> resposta, String padrao) {
     final erros = resposta['erros'];
     if (erros is List && erros.isNotEmpty) {
       return erros.map((e) => '$e').toList();
+    }
+    if (erros is Map && erros.isNotEmpty) {
+      return erros.values.map((e) => '$e').toList();
     }
     final mensagem = resposta['mensagem'];
     if (mensagem is String && mensagem.isNotEmpty) return [mensagem];
     return [padrao];
   }
 
-  /// Converte a resposta de uma ação (cadastrar, excluir...) em [ResultadoOperacao].
+  /// Converte a resposta de uma ação (cadastrar, desativar...) em [ResultadoOperacao].
   ResultadoOperacao _resultado(
     Map<String, dynamic> resposta,
     String erroPadrao,
   ) {
     if (resposta['sucesso'] == true) {
+      final mensagem = resposta['mensagem'] as String?;
       return ResultadoOperacao(
-        mensagem: resposta['mensagem'] as String? ?? 'Operação concluída.',
+        mensagem: (mensagem == null || mensagem.isEmpty)
+            ? 'Operação concluída.'
+            : mensagem,
       );
     }
     return ResultadoOperacao(erros: _erros(resposta, erroPadrao));
@@ -227,6 +258,11 @@ class AppState extends ChangeNotifier {
       return const Resposta.falha('Resposta inesperada do servidor.');
     }
   }
+
+  /// Ações de gestão: o servidor também bloqueia; aqui é só retorno imediato.
+  Future<ResultadoOperacao>? _exigirAdmin() => ehAdmin
+      ? null
+      : Future.value(const ResultadoOperacao(erros: ['Acesso negado.']));
 
   // ── Painel ──────────────────────────────────────────────────────────────
 
@@ -267,56 +303,49 @@ class AppState extends ChangeNotifier {
     });
   }
 
+  Future<Resposta<Estoque>> buscarEstoque(int id) {
+    return _consultar(() async {
+      final r = await _api.buscarEstoque(id);
+      if (r['sucesso'] != true || r['estoque'] == null) {
+        throw ApiException(
+          _erros(r, 'Estoque inexistente ou sem permissão de acesso.').first,
+        );
+      }
+      return Estoque.fromJson(Map<String, dynamic>.from(r['estoque'] as Map));
+    });
+  }
+
   List<String> _validarEstoque(String nome) => [
     if (nome.trim().length < 3) 'Informe um nome com pelo menos 3 caracteres.',
   ];
 
-  Future<ResultadoOperacao> cadastrarEstoque({
+  Future<ResultadoOperacao> salvarEstoque({
+    int? id,
     required String nome,
     String descricao = '',
     String localizacao = '',
     bool ativo = true,
   }) {
-    if (!ehAdmin) {
-      return Future.value(const ResultadoOperacao(erros: ['Acesso negado.']));
-    }
+    final negado = _exigirAdmin();
+    if (negado != null) return negado;
     final erros = _validarEstoque(nome);
     if (erros.isNotEmpty) return Future.value(ResultadoOperacao(erros: erros));
 
     return _executar(() async {
-      final r = await _api.cadastrarEstoque(
-        nome: nome.trim(),
-        descricao: descricao.trim(),
-        localizacao: localizacao.trim(),
-        status: ativo ? 'ativo' : 'inativo',
-      );
-      final resultado = _resultado(r, 'Não foi possível salvar o estoque.');
-      if (!resultado.temErro) await carregarEstoques();
-      return resultado;
-    });
-  }
-
-  Future<ResultadoOperacao> atualizarEstoque({
-    required int id,
-    required String nome,
-    String descricao = '',
-    String localizacao = '',
-    bool ativo = true,
-  }) {
-    if (!ehAdmin) {
-      return Future.value(const ResultadoOperacao(erros: ['Acesso negado.']));
-    }
-    final erros = _validarEstoque(nome);
-    if (erros.isNotEmpty) return Future.value(ResultadoOperacao(erros: erros));
-
-    return _executar(() async {
-      final r = await _api.atualizarEstoque(
-        id: id,
-        nome: nome.trim(),
-        descricao: descricao.trim(),
-        localizacao: localizacao.trim(),
-        status: ativo ? 'ativo' : 'inativo',
-      );
+      final r = id == null
+          ? await _api.cadastrarEstoque(
+              nome: nome.trim(),
+              descricao: descricao.trim(),
+              localizacao: localizacao.trim(),
+              status: ativo ? 'ativo' : 'inativo',
+            )
+          : await _api.atualizarEstoque(
+              id: id,
+              nome: nome.trim(),
+              descricao: descricao.trim(),
+              localizacao: localizacao.trim(),
+              status: ativo ? 'ativo' : 'inativo',
+            );
       final resultado = _resultado(r, 'Não foi possível salvar o estoque.');
       if (!resultado.temErro) await carregarEstoques();
       return resultado;
@@ -325,9 +354,8 @@ class AppState extends ChangeNotifier {
 
   /// Desativa o estoque (o histórico de sensores, leituras e alertas é preservado).
   Future<ResultadoOperacao> desativarEstoque(int id) {
-    if (!ehAdmin) {
-      return Future.value(const ResultadoOperacao(erros: ['Acesso negado.']));
-    }
+    final negado = _exigirAdmin();
+    if (negado != null) return negado;
     return _executar(() async {
       final r = await _api.desativarEstoque(id);
       final resultado = _resultado(r, 'Não foi possível desativar o estoque.');
@@ -357,6 +385,18 @@ class AppState extends ChangeNotifier {
     });
   }
 
+  Future<Resposta<Sensor>> buscarSensor(int id) {
+    return _consultar(() async {
+      final r = await _api.buscarSensor(id);
+      if (r['sucesso'] != true || r['sensor'] == null) {
+        throw const ApiException(
+          'Sensor inexistente ou sem permissão de acesso.',
+        );
+      }
+      return Sensor.fromJson(Map<String, dynamic>.from(r['sensor'] as Map));
+    });
+  }
+
   /// Validações comuns ao cadastro e à edição de sensor (a API valida de novo).
   List<String> _validarSensor({
     required String nome,
@@ -368,18 +408,18 @@ class AppState extends ChangeNotifier {
     return [
       if (nome.trim().length < 3)
         'Nome do sensor deve ter ao menos 3 caracteres.',
-      if (tipo == null) 'Tipo de sensor inválido.',
+      if (tipo == null) 'Selecione o tipo do sensor.',
       if (estoque == null) 'Selecione o estoque do sensor.',
       if (intervaloComunicacao < 1 || intervaloComunicacao > 86400)
         'O prazo de comunicação deve ficar entre 1 e 86400 segundos.',
-      if (limites.validar() case final erro?) erro,
+      ?limites.validar(),
     ];
   }
 
-  /// Gestão de sensores (cadastro/alteração) é EXCLUSIVA de administradores —
-  /// o backend (api/sensores.php) também bloqueia isso de forma independente;
-  /// este `if` é só uma segunda camada para dar retorno imediato na tela.
-  Future<ResultadoOperacao> cadastrarSensor({
+  /// Cadastra ([sensorId] nulo) ou atualiza um sensor. Gestão de sensores é
+  /// EXCLUSIVA de administradores — o servidor também bloqueia.
+  Future<ResultadoOperacao> salvarSensor({
+    int? sensorId,
     required String nome,
     required TipoSensor? tipo,
     required Estoque? estoque,
@@ -388,9 +428,8 @@ class AppState extends ChangeNotifier {
     int intervaloComunicacao = 300,
     LimitesDoSensor limites = const LimitesDoSensor(),
   }) {
-    if (!ehAdmin) {
-      return Future.value(const ResultadoOperacao(erros: ['Acesso negado.']));
-    }
+    final negado = _exigirAdmin();
+    if (negado != null) return negado;
     final erros = _validarSensor(
       nome: nome,
       tipo: tipo,
@@ -401,206 +440,138 @@ class AppState extends ChangeNotifier {
     if (erros.isNotEmpty) return Future.value(ResultadoOperacao(erros: erros));
 
     return _executar(() async {
-      final r = await _api.cadastrarSensor(
-        nome: nome.trim(),
-        tipo: tipo!.chave,
-        estoqueId: estoque!.id,
-        localizacao: localizacao.trim(),
-        status: status.chave,
-        intervaloComunicacao: intervaloComunicacao,
-        limites: limites.paraApi(),
+      final r = sensorId == null
+          ? await _api.cadastrarSensor(
+              nome: nome.trim(),
+              tipo: tipo!.chave,
+              estoqueId: estoque!.id,
+              localizacao: localizacao.trim(),
+              status: status.chave,
+              intervaloComunicacao: intervaloComunicacao,
+              limites: limites.paraApi(),
+            )
+          : await _api.atualizarSensor(
+              sensorId: sensorId,
+              nome: nome.trim(),
+              tipo: tipo!.chave,
+              estoqueId: estoque!.id,
+              localizacao: localizacao.trim(),
+              status: status.chave,
+              intervaloComunicacao: intervaloComunicacao,
+              limites: limites.paraApi(),
+            );
+      return _resultado(
+        r,
+        sensorId == null
+            ? 'Não foi possível cadastrar o sensor.'
+            : 'Não foi possível atualizar o sensor.',
       );
-      final resultado = _resultado(r, 'Não foi possível cadastrar o sensor.');
-      if (!resultado.temErro) await carregarSensores();
-      return resultado;
     });
   }
 
-  Future<ResultadoOperacao> atualizarSensor({
-    required int sensorId,
-    required String nome,
-    required TipoSensor? tipo,
-    required Estoque? estoque,
-    required String localizacao,
-    required StatusSensor status,
-    int intervaloComunicacao = 300,
-    LimitesDoSensor limites = const LimitesDoSensor(),
+  /// Ativa ou desativa um sensor (leituras e alertas são preservados).
+  Future<ResultadoOperacao> definirStatusSensor(
+    int sensorId, {
+    required bool ativo,
   }) {
-    if (!ehAdmin) {
-      return Future.value(const ResultadoOperacao(erros: ['Acesso negado.']));
-    }
-    final erros = _validarSensor(
-      nome: nome,
-      tipo: tipo,
-      estoque: estoque,
-      intervaloComunicacao: intervaloComunicacao,
-      limites: limites,
-    );
-    if (erros.isNotEmpty) return Future.value(ResultadoOperacao(erros: erros));
-
-    return _executar(() async {
-      final r = await _api.atualizarSensor(
-        sensorId: sensorId,
-        nome: nome.trim(),
-        tipo: tipo!.chave,
-        estoqueId: estoque!.id,
-        localizacao: localizacao.trim(),
-        status: status.chave,
-        intervaloComunicacao: intervaloComunicacao,
-        limites: limites.paraApi(),
-      );
-      final resultado = _resultado(r, 'Não foi possível atualizar o sensor.');
-      if (!resultado.temErro) await carregarSensores();
-      return resultado;
-    });
-  }
-
-  Future<ResultadoOperacao> alternarStatusSensor(int sensorId) {
-    if (!ehAdmin) {
-      return Future.value(const ResultadoOperacao(erros: ['Acesso negado.']));
-    }
-
-    final idx = _sensores.indexWhere((s) => s.id == sensorId);
-    if (idx == -1) {
-      return Future.value(
-        const ResultadoOperacao(erros: ['Sensor não encontrado.']),
-      );
-    }
-    final novo = _sensores[idx].status == StatusSensor.ativo
-        ? StatusSensor.inativo
-        : StatusSensor.ativo;
-
+    final negado = _exigirAdmin();
+    if (negado != null) return negado;
     return _executar(() async {
       final r = await _api.alternarStatusSensor(
         sensorId: sensorId,
-        novoStatus: novo.chave,
+        novoStatus: ativo ? 'ativo' : 'inativo',
       );
-      final resultado = _resultado(r, 'Não foi possível alterar o status.');
-      if (!resultado.temErro) await carregarSensores();
-      return resultado;
+      return _resultado(r, 'Não foi possível alterar a situação do sensor.');
     });
   }
 
   // ── Alertas ─────────────────────────────────────────────────────────────
 
-  List<Alerta> _alertas = [];
-
-  /// Limites dos alertas automáticos por tipo de sensor (vêm do servidor).
-  Map<TipoSensor, LimitesSensor> _limitesAlerta = {};
-  Map<TipoSensor, LimitesSensor> get limitesAlerta =>
-      Map.unmodifiable(_limitesAlerta);
-
-  /// Contagem de alertas EM ABERTO (pendentes + reconhecidos) por severidade,
-  /// calculada pelo servidor sobre a consulta inteira — não só a página atual.
-  Map<Severidade, int> _contagemAlertas = {};
-  int _totalAlertas = 0;
-  int _paginaAlertas = 1;
-
-  /// Total de alertas da consulta (todas as páginas).
-  int get totalAlertas => _totalAlertas;
-  int get paginaAlertas => _paginaAlertas;
-
-  /// Há mais alertas além dos carregados (a API entrega 50 por página)?
-  bool get temMaisAlertas => _alertas.length < _totalAlertas;
-
-  /// Em aberto primeiro; dentro de cada grupo, os mais recentes no topo.
-  List<Alerta> get alertas {
-    final lista = List<Alerta>.from(_alertas);
-    lista.sort((a, b) {
-      if (a.emAberto != b.emAberto) return a.emAberto ? -1 : 1;
-      return b.criadoEm.compareTo(a.criadoEm);
-    });
-    return lista;
-  }
-
-  /// Carrega a primeira página (ou, com [acrescentar], a PRÓXIMA página,
-  /// somando à lista). Os filtros valem para a consulta toda no servidor.
-  Future<ResultadoOperacao> carregarAlertas({
-    bool acrescentar = false,
-    int? estoqueId,
-    String severidade = '',
-    String status = '',
+  /// Uma página da lista de alertas (sem guardar em memória global: cada tela
+  /// consulta o que precisa).
+  Future<Resposta<PaginaAlertas>> consultarAlertas({
+    FiltroAlertas filtro = const FiltroAlertas(),
+    int pagina = 1,
+    int porPagina = 10,
   }) {
-    final pagina = acrescentar ? _paginaAlertas + 1 : 1;
-    return _executar(() async {
+    return _consultar(() async {
       final r = await _api.listarAlertas(
         pagina: pagina,
-        estoqueId: estoqueId,
-        severidade: severidade,
-        status: status,
+        porPagina: porPagina,
+        estoqueId: filtro.estoqueId,
+        sensorId: filtro.sensorId,
+        severidade: filtro.severidade?.chave,
+        status: filtro.status?.chave,
+        dataInicial: filtro.dataInicial == null
+            ? null
+            : dataApi(filtro.dataInicial!),
+        dataFinal: filtro.dataFinal == null ? null : dataApi(filtro.dataFinal!),
       );
       if (r['sucesso'] != true) {
-        return ResultadoOperacao(erros: _erros(r, 'Erro ao carregar alertas.'));
+        throw ApiException(_erros(r, 'Erro ao carregar alertas.').first);
       }
-      final recebidos = (r['alertas'] as List)
-          .map((e) => Alerta.fromJson(Map<String, dynamic>.from(e as Map)))
-          .toList();
-      _alertas = acrescentar ? [..._alertas, ...recebidos] : recebidos;
-      _paginaAlertas = pagina;
-      _totalAlertas = (r['total'] as num?)?.toInt() ?? _alertas.length;
       final contagem = r['contagem'];
-      if (contagem is Map) {
-        _contagemAlertas = {
-          for (final sev in Severidade.values)
-            sev: int.tryParse('${contagem[sev.chave] ?? 0}') ?? 0,
-        };
-      }
-      final limites = r['limites'];
-      if (limites is Map) {
-        _limitesAlerta = {
-          for (final e in limites.entries)
-            TipoSensor.porChave('${e.key}'): LimitesSensor.fromJson(
-              Map<String, dynamic>.from(e.value as Map),
-            ),
-        };
-      }
-      notifyListeners();
-      return const ResultadoOperacao();
+      return PaginaAlertas(
+        alertas: (r['alertas'] as List)
+            .map((e) => Alerta.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList(),
+        total: (r['total'] as num?)?.toInt() ?? 0,
+        pagina: (r['pagina'] as num?)?.toInt() ?? pagina,
+        porPagina: (r['por_pagina'] as num?)?.toInt() ?? porPagina,
+        contagem: contagem is Map
+            ? {
+                for (final s in Severidade.values)
+                  s: int.tryParse('${contagem[s.chave] ?? 0}') ?? 0,
+              }
+            : const {},
+      );
     });
   }
 
-  /// Quantidade de alertas EM ABERTO (pendentes ou reconhecidos) por severidade.
-  Map<Severidade, int> contarAlertasPorSeveridade() {
-    if (_contagemAlertas.isNotEmpty) return Map.of(_contagemAlertas);
-    final contagem = {for (final s in Severidade.values) s: 0};
-    for (final a in _alertas) {
-      if (a.emAberto) {
-        contagem[a.severidade] = (contagem[a.severidade] ?? 0) + 1;
-      }
-    }
-    return contagem;
+  /// Gera o arquivo (`csv` ou `pdf`) com TODOS os alertas do filtro.
+  Future<Resposta<Uint8List>> exportarAlertas(
+    String formato,
+    FiltroAlertas filtro,
+  ) {
+    return _consultar(() async {
+      final bytes = await _api.baixarAlertas(
+        formato: formato,
+        estoqueId: filtro.estoqueId,
+        sensorId: filtro.sensorId,
+        severidade: filtro.severidade?.chave,
+        status: filtro.status?.chave,
+        dataInicial: filtro.dataInicial == null
+            ? null
+            : dataApi(filtro.dataInicial!),
+        dataFinal: filtro.dataFinal == null ? null : dataApi(filtro.dataFinal!),
+      );
+      return Uint8List.fromList(bytes);
+    });
   }
 
   /// Reconhece um alerta PENDENTE.
   Future<ResultadoOperacao> reconhecerAlerta(int alertaId) {
-    if (!ehAdmin) {
-      return Future.value(const ResultadoOperacao(erros: ['Acesso negado.']));
-    }
+    final negado = _exigirAdmin();
+    if (negado != null) return negado;
     return _executar(() async {
       final r = await _api.reconhecerAlerta(alertaId);
-      final resultado = _resultado(r, 'Não foi possível reconhecer o alerta.');
-      if (!resultado.temErro) await carregarAlertas();
-      return resultado;
+      return _resultado(r, 'Não foi possível reconhecer o alerta.');
     });
   }
 
-  /// Conclui o atendimento. [observacoes] (até 5000 bytes) são opcionais.
+  /// Conclui o atendimento. [observacoes] são opcionais.
   Future<ResultadoOperacao> resolverAlerta(
     int alertaId, {
     String observacoes = '',
   }) {
-    if (!ehAdmin) {
-      return Future.value(const ResultadoOperacao(erros: ['Acesso negado.']));
-    }
-
+    final negado = _exigirAdmin();
+    if (negado != null) return negado;
     return _executar(() async {
       final r = await _api.resolverAlerta(
         alertaId,
         observacoes: observacoes.trim(),
       );
-      final resultado = _resultado(r, 'Não foi possível resolver o alerta.');
-      if (!resultado.temErro) await carregarAlertas();
-      return resultado;
+      return _resultado(r, 'Não foi possível resolver o alerta.');
     });
   }
 
@@ -613,16 +584,15 @@ class AppState extends ChangeNotifier {
     required String mensagem,
     String valor = '',
   }) {
-    if (!ehAdmin) {
-      return Future.value(const ResultadoOperacao(erros: ['Acesso negado.']));
-    }
+    final negado = _exigirAdmin();
+    if (negado != null) return negado;
 
-    final erros = <String>[];
-    if (sensor == null) erros.add('Selecione o sensor do alerta.');
-    if (severidade == null) erros.add('Severidade inválida.');
-    if (mensagem.trim().length < 3) {
-      erros.add('A mensagem do alerta deve ter ao menos 3 caracteres.');
-    }
+    final erros = <String>[
+      if (sensor == null) 'Selecione o sensor do alerta.',
+      if (severidade == null) 'Selecione a gravidade.',
+      if (mensagem.trim().length < 3 || mensagem.trim().length > 200)
+        'A mensagem deve ter de 3 a 200 caracteres.',
+    ];
     if (erros.isNotEmpty) return Future.value(ResultadoOperacao(erros: erros));
 
     return _executar(() async {
@@ -632,28 +602,25 @@ class AppState extends ChangeNotifier {
         mensagem: mensagem.trim(),
         valor: valor.trim().isEmpty ? null : valor.trim(),
       );
-      final resultado = _resultado(r, 'Não foi possível criar o alerta.');
-      if (!resultado.temErro) await carregarAlertas();
-      return resultado;
+      return _resultado(r, 'Não foi possível criar o alerta.');
     });
   }
 
   /// Registra uma leitura (somente administrador). Se o valor passar de um
-  /// limite do tipo do sensor, o SERVIDOR cria o alerta automático — a
-  /// mensagem devolvida já informa se isso aconteceu.
+  /// limite do sensor, o SERVIDOR cria o alerta automático — a mensagem
+  /// devolvida já informa se isso aconteceu.
   Future<ResultadoOperacao> registrarLeitura({
     required Sensor? sensor,
     required String valor,
   }) {
-    if (!ehAdmin) {
-      return Future.value(const ResultadoOperacao(erros: ['Acesso negado.']));
-    }
+    final negado = _exigirAdmin();
+    if (negado != null) return negado;
 
-    final erros = <String>[];
-    if (sensor == null) erros.add('Selecione o sensor da leitura.');
-    if (valor.trim().isEmpty) {
-      erros.add('Informe o valor da leitura como um número (ex.: 36,5).');
-    }
+    final erros = <String>[
+      if (sensor == null) 'Selecione o sensor da leitura.',
+      if (valor.trim().isEmpty)
+        'Informe o valor da leitura como um número (ex.: 36,5).',
+    ];
     if (erros.isNotEmpty) return Future.value(ResultadoOperacao(erros: erros));
 
     return _executar(() async {
@@ -662,7 +629,12 @@ class AppState extends ChangeNotifier {
         valor: valor.trim(),
       );
       final resultado = _resultado(r, 'Não foi possível registrar a leitura.');
-      if (!resultado.temErro) await carregarAlertas();
+      if (!resultado.temErro && r['alerta'] is Map) {
+        return ResultadoOperacao(
+          mensagem:
+              '${resultado.mensagem} Consulte o alerta gerado na listagem de alertas.',
+        );
+      }
       return resultado;
     });
   }
@@ -673,9 +645,8 @@ class AppState extends ChangeNotifier {
   List<Usuario> get usuarios => List.unmodifiable(_usuarios);
 
   Future<ResultadoOperacao> carregarUsuarios() {
-    if (!ehAdmin) {
-      return Future.value(const ResultadoOperacao(erros: ['Acesso negado.']));
-    }
+    final negado = _exigirAdmin();
+    if (negado != null) return negado;
 
     return _executar(() async {
       final r = await _api.listarUsuarios();
@@ -717,9 +688,8 @@ class AppState extends ChangeNotifier {
     required StatusConta status,
     List<int> estoqueIds = const [],
   }) {
-    if (!ehAdmin) {
-      return Future.value(const ResultadoOperacao(erros: ['Acesso negado.']));
-    }
+    final negado = _exigirAdmin();
+    if (negado != null) return negado;
 
     return _executar(() async {
       final r = await _api.cadastrarUsuario(
@@ -731,7 +701,9 @@ class AppState extends ChangeNotifier {
         status: status.chave,
         estoqueIds: estoqueIds,
       );
-      return _resultado(r, 'Não foi possível cadastrar o usuário.');
+      final resultado = _resultado(r, 'Não foi possível cadastrar o usuário.');
+      if (!resultado.temErro) await carregarUsuarios();
+      return resultado;
     });
   }
 
@@ -746,9 +718,8 @@ class AppState extends ChangeNotifier {
     // Nulo preserva os vínculos atuais; lista vazia revoga todos.
     List<int>? estoqueIds,
   }) {
-    if (!ehAdmin) {
-      return Future.value(const ResultadoOperacao(erros: ['Acesso negado.']));
-    }
+    final negado = _exigirAdmin();
+    if (negado != null) return negado;
 
     return _executar(() async {
       final r = await _api.atualizarUsuario(
@@ -763,27 +734,26 @@ class AppState extends ChangeNotifier {
       );
       final resultado = _resultado(r, 'Não foi possível atualizar o usuário.');
 
-      // Se o administrador editou a PRÓPRIA conta, a topbar precisa refletir.
+      // Se o administrador editou a PRÓPRIA conta, o cabeçalho precisa refletir.
       if (!resultado.temErro && _usuarioLogado?.id == id) {
-        _usuarioLogado = Usuario(
-          id: id,
+        final mudouPerfil = _usuarioLogado!.tipo != tipo;
+        _usuarioLogado = _usuarioLogado!.copiar(
           nome: nome.trim(),
-          login: login.trim(),
           tipo: tipo,
           status: status,
-          criadoEm: _usuarioLogado!.criadoEm,
-          estoqueIds: _usuarioLogado!.estoqueIds,
         );
         notifyListeners();
+        if (mudouPerfil) _avisarMudancaDeSessao();
       }
+      if (!resultado.temErro) await carregarUsuarios();
       return resultado;
     });
   }
 
-  Future<ResultadoOperacao> excluirUsuario(int id) {
-    if (!ehAdmin) {
-      return Future.value(const ResultadoOperacao(erros: ['Acesso negado.']));
-    }
+  /// Desativa a conta (bloqueia o acesso e preserva o histórico).
+  Future<ResultadoOperacao> desativarUsuario(int id) {
+    final negado = _exigirAdmin();
+    if (negado != null) return negado;
     if (_usuarioLogado?.id == id) {
       return Future.value(
         const ResultadoOperacao(
@@ -793,8 +763,10 @@ class AppState extends ChangeNotifier {
     }
 
     return _executar(() async {
-      final r = await _api.excluirUsuario(id);
-      return _resultado(r, 'Não foi possível desativar o usuário.');
+      final r = await _api.desativarUsuario(id);
+      final resultado = _resultado(r, 'Não foi possível desativar o usuário.');
+      if (!resultado.temErro) await carregarUsuarios();
+      return resultado;
     });
   }
 
@@ -803,18 +775,23 @@ class AppState extends ChangeNotifier {
   /// Série de um tipo de medição. Usa `pontos` (um por sensor/intervalo) e NÃO
   /// `labels`/`valores`, que misturariam sensores e estoques diferentes numa
   /// linha só. `lacuna_antes` indica onde NÃO ligar um ponto ao anterior.
+  /// Com [dataIni]/[dataFim], consulta o período; sem datas, as últimas [horas].
   Future<Resposta<SerieLeituras>> carregarLeituras(
-    TipoSensor sensor,
-    int horas, {
+    TipoSensor tipo, {
+    int horas = 24,
     int? estoqueId,
     int? sensorId,
+    DateTime? dataIni,
+    DateTime? dataFim,
   }) {
     return _consultar(() async {
       final r = await _api.leituras(
-        sensor: sensor.chave,
+        sensor: tipo.chave,
         horas: horas,
         estoqueId: estoqueId,
         sensorId: sensorId,
+        dataIni: dataIni == null ? null : dataApi(dataIni),
+        dataFim: dataFim == null ? null : dataApi(dataFim),
       );
       if (r['sucesso'] != true) {
         throw ApiException(_erros(r, 'Erro ao carregar leituras.').first);
@@ -825,16 +802,16 @@ class AppState extends ChangeNotifier {
       if (bruto is List) {
         for (final p in bruto) {
           final mapa = Map<String, dynamic>.from(p as Map);
-          pontos.add(Leitura.fromJson({'sensor_tipo': sensor.chave, ...mapa}));
+          pontos.add(Leitura.fromJson({'sensor_tipo': tipo.chave, ...mapa}));
         }
       } else {
         // Servidor sem `pontos`: cai no formato antigo (uma linha só).
-        final labels = List<String>.from(r['labels'] as List);
-        final valores = List<num>.from(r['valores'] as List);
+        final labels = List<String>.from(r['labels'] as List? ?? const []);
+        final valores = List<num>.from(r['valores'] as List? ?? const []);
         for (var i = 0; i < labels.length && i < valores.length; i++) {
           pontos.add(
             Leitura(
-              sensorTipo: sensor,
+              sensorTipo: tipo,
               valor: valores[i].toDouble(),
               lidoEm: DateTime.tryParse(labels[i]) ?? DateTime.now(),
             ),
@@ -844,6 +821,7 @@ class AppState extends ChangeNotifier {
 
       final janela = r['janela'];
       return SerieLeituras(
+        tipo: tipo,
         pontos: pontos,
         total: (r['total'] as num?)?.toInt() ?? pontos.length,
         lacunas: [
@@ -854,6 +832,13 @@ class AppState extends ChangeNotifier {
           for (final id in (r['sensores_desatualizados'] as List? ?? []))
             if (int.tryParse('$id') != null) int.parse('$id'),
         ],
+        atuais: [
+          for (final a in (r['atuais'] as List? ?? []))
+            ValorAtual.fromJson({
+              'tipo': tipo.chave,
+              ...Map<String, dynamic>.from(a as Map),
+            }),
+        ],
         janelaInicio: janela is Map
             ? DateTime.tryParse('${janela['inicio']}')
             : null,
@@ -863,28 +848,19 @@ class AppState extends ChangeNotifier {
   }
 
   Future<Resposta<RelatorioResultado>> carregarRelatorio(
-    DateTime inicio,
-    DateTime fim, {
-    TipoSensor? sensor,
-    double? valorMin,
-    double? valorMax,
-    int? estoqueId,
-    int? sensorId,
+    FiltroRelatorio filtro, {
     int pagina = 1,
-    int porPagina = 50,
+    int porPagina = 25,
   }) {
-    String data(DateTime d) =>
-        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-
     return _consultar(() async {
       final r = await _api.relatorio(
-        dataIni: data(inicio),
-        dataFim: data(fim),
-        sensor: sensor?.chave ?? '',
-        valMin: valorMin?.toString() ?? '',
-        valMax: valorMax?.toString() ?? '',
-        estoqueId: estoqueId,
-        sensorId: sensorId,
+        dataIni: dataApi(filtro.inicio),
+        dataFim: dataApi(filtro.fim),
+        sensor: filtro.tipo?.chave ?? '',
+        valMin: filtro.valorMin?.toString() ?? '',
+        valMax: filtro.valorMax?.toString() ?? '',
+        estoqueId: filtro.estoqueId,
+        sensorId: filtro.sensorId,
         pagina: pagina,
         porPagina: porPagina,
       );
@@ -902,6 +878,10 @@ class AppState extends ChangeNotifier {
               (e) => ResumoSensor.fromJson(Map<String, dynamic>.from(e as Map)),
             )
             .toList(),
+        alertas: [
+          for (final a in (r['alertas'] as List? ?? []))
+            Alerta.fromJson(Map<String, dynamic>.from(a as Map)),
+        ],
         total: (r['total'] as num?)?.toInt() ?? leituras.length,
         totalAlertas: (r['total_alertas'] as num?)?.toInt() ?? 0,
         pagina: pagina,
@@ -911,97 +891,44 @@ class AppState extends ChangeNotifier {
     });
   }
 
-  // ── Conta (perfil e preferências do próprio usuário) ────────────────────
-
-  Uint8List? _fotoPerfil;
-
-  /// Foto do perfil (PNG), ou nulo se não houver.
-  Uint8List? get fotoPerfil => _fotoPerfil;
-
-  /// Converte a URL de dados (`data:image/png;base64,...`) devolvida pela API.
-  static Uint8List? _fotoDeUrlDeDados(Object? bruto) {
-    if (bruto is! String || !bruto.contains(',')) return null;
-    try {
-      return base64Decode(bruto.substring(bruto.indexOf(',') + 1));
-    } on FormatException {
-      return null;
-    }
-  }
-
-  Future<ResultadoOperacao> enviarFotoDoPerfil({
-    required List<int> bytes,
-    required String nomeArquivo,
-  }) {
-    if (bytes.length > 2 * 1024 * 1024) {
-      return Future.value(
-        const ResultadoOperacao(erros: ['Envie uma imagem JPG ou PNG de até 2 MB.']),
-      );
-    }
-    return _executar(() async {
-      final r = await _api.enviarFoto(
-        nome: _usuarioLogado?.nome ?? '',
-        bytes: bytes,
-        nomeArquivo: nomeArquivo,
-      );
-      final resultado = _resultado(r, 'Não foi possível enviar a foto.');
-      if (!resultado.temErro) await carregarConta();
-      return resultado;
-    });
-  }
-
-  Future<ResultadoOperacao> removerFotoDoPerfil() {
-    return _executar(() async {
-      final r = await _api.removerFoto(nome: _usuarioLogado?.nome ?? '');
-      final resultado = _resultado(r, 'Não foi possível remover a foto.');
-      if (!resultado.temErro) {
-        _fotoPerfil = null;
-        notifyListeners();
-      }
-      return resultado;
-    });
-  }
-
-  // ── Exportação do relatório ─────────────────────────────────────────────
-
   /// Gera o arquivo (`csv` ou `pdf`) com TODOS os registros do filtro.
   Future<Resposta<Uint8List>> exportarRelatorio(
     String formato,
-    DateTime inicio,
-    DateTime fim, {
-    TipoSensor? sensor,
-    double? valorMin,
-    double? valorMax,
-    int? estoqueId,
-  }) {
-    String data(DateTime d) =>
-        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    FiltroRelatorio filtro,
+  ) {
     return _consultar(() async {
       final bytes = await _api.baixarRelatorio(
         formato: formato,
-        dataIni: data(inicio),
-        dataFim: data(fim),
-        sensor: sensor?.chave ?? '',
-        valMin: valorMin?.toString() ?? '',
-        valMax: valorMax?.toString() ?? '',
-        estoqueId: estoqueId,
+        dataIni: dataApi(filtro.inicio),
+        dataFim: dataApi(filtro.fim),
+        sensor: filtro.tipo?.chave ?? '',
+        valMin: filtro.valorMin?.toString() ?? '',
+        valMax: filtro.valorMax?.toString() ?? '',
+        estoqueId: filtro.estoqueId,
+        sensorId: filtro.sensorId,
       );
       return Uint8List.fromList(bytes);
     });
   }
 
-  /// Carrega a conta e aplica o tema salvo nela. Devolve o tema (ou nulo).
-  Future<Resposta<String?>> carregarConta() {
-    return _consultar<String?>(() async {
+  // ── Conta (Configurações pessoais) ──────────────────────────────────────
+
+  /// Recarrega a conta (nome, foto, tema, data de criação) e aplica o tema.
+  Future<Resposta<Usuario>> carregarConta() {
+    return _consultar<Usuario>(() async {
       final r = await _api.conta();
       if (r['sucesso'] != true) {
         throw ApiException(_erros(r, 'Erro ao carregar a conta.').first);
       }
-      final conta = Map<String, dynamic>.from(r['usuario'] as Map);
-      final tema = conta['tema'] as String?;
-      _fotoPerfil = _fotoDeUrlDeDados(conta['foto']);
-      notifyListeners();
-      aoCarregarTemaDaConta?.call(tema);
-      return tema;
+      final conta = Usuario.fromJson(
+        Map<String, dynamic>.from(r['usuario'] as Map),
+      );
+      if (_usuarioLogado != null) {
+        _usuarioLogado = conta;
+        notifyListeners();
+      }
+      aoCarregarTemaDaConta?.call(conta.tema);
+      return conta;
     });
   }
 
@@ -1009,56 +936,48 @@ class AppState extends ChangeNotifier {
   Future<ResultadoOperacao> salvarTemaDaConta(String tema) {
     return _executar(() async {
       final r = await _api.salvarTema(tema);
-      return _resultado(r, 'Não foi possível salvar o tema.');
-    });
-  }
-
-  Future<ResultadoOperacao> salvarNomeDoPerfil(String nome) {
-    if (nome.trim().length < 3) {
-      return Future.value(
-        const ResultadoOperacao(erros: ['Informe seu nome completo.']),
-      );
-    }
-    return _executar(() async {
-      final r = await _api.salvarConta(nome: nome.trim());
-      final resultado = _resultado(r, 'Não foi possível salvar o perfil.');
+      final resultado = _resultado(r, 'Não foi possível salvar o tema.');
       if (!resultado.temErro && _usuarioLogado != null) {
-        final u = _usuarioLogado!;
-        _usuarioLogado = Usuario(
-          id: u.id,
-          nome: nome.trim(),
-          login: u.login,
-          tipo: u.tipo,
-          status: u.status,
-          criadoEm: u.criadoEm,
-          estoqueIds: u.estoqueIds,
-        );
-        notifyListeners();
+        _usuarioLogado = _usuarioLogado!.copiar(tema: tema);
       }
       return resultado;
     });
   }
 
-  Future<ResultadoOperacao> trocarSenha({
-    required String senhaAtual,
-    required String senha,
-    required String confirmarSenha,
+  /// "Salvar alterações" das Configurações pessoais: nome, senha (opcional)
+  /// e foto (opcional), numa única gravação.
+  Future<ResultadoOperacao> salvarConta({
+    required String nome,
+    String senhaAtual = '',
+    String senha = '',
+    String confirmarSenha = '',
+    List<int>? foto,
+    String? nomeArquivoFoto,
+    bool removerFoto = false,
   }) {
+    final trocandoSenha = senha.isNotEmpty || confirmarSenha.isNotEmpty;
     final erros = <String>[
-      if (senhaAtual.isEmpty) 'Informe a senha atual.',
-      if (senha.isEmpty) 'Informe a nova senha.',
-      if (senha != confirmarSenha) 'As senhas não coincidem.',
+      if (nome.trim().length < 3) 'Informe seu nome completo.',
+      if (trocandoSenha && senhaAtual.isEmpty) 'Informe a senha atual.',
+      if (trocandoSenha && senha != confirmarSenha) 'As senhas não coincidem.',
+      if (foto != null && foto.length > 2 * 1024 * 1024)
+        'Envie uma imagem JPG ou PNG de até 2 MB.',
     ];
     if (erros.isNotEmpty) return Future.value(ResultadoOperacao(erros: erros));
+
     return _executar(() async {
-      // A API exige o nome em toda gravação do perfil.
-      final r = await _api.trocarSenhaComNome(
-        nome: _usuarioLogado?.nome ?? '',
+      final r = await _api.salvarConta(
+        nome: nome.trim(),
         senhaAtual: senhaAtual,
         senha: senha,
         confirmarSenha: confirmarSenha,
+        foto: foto,
+        nomeArquivoFoto: nomeArquivoFoto,
+        removerFoto: removerFoto,
       );
-      return _resultado(r, 'Não foi possível trocar a senha.');
+      final resultado = _resultado(r, 'Não foi possível salvar as alterações.');
+      if (!resultado.temErro) await carregarConta();
+      return resultado;
     });
   }
 }

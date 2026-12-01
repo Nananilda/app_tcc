@@ -1,4 +1,8 @@
+import 'dart:convert';
+
+import 'package:app_tcc/config/api_config.dart';
 import 'package:app_tcc/models/alerta.dart';
+import 'package:app_tcc/models/filtros.dart';
 import 'package:app_tcc/models/sensor.dart';
 import 'package:app_tcc/models/usuario.dart';
 import 'package:app_tcc/services/api_service.dart';
@@ -7,33 +11,37 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'apoio/servidor_falso.dart';
 
-/// Testa o AppState + ApiService contra o ServidorFalso (que imita o PHP).
+/// Regras do AppState com o servidor simulado (mesmo formato da API real).
 void main() {
   late ServidorFalso servidor;
   late AppState app;
 
   setUp(() {
+    ApiConfig.definirParaTeste('http://servidor-de-teste/akron/api');
     servidor = ServidorFalso();
     app = AppState(api: ApiService(client: servidor.cliente));
   });
 
+  /// Última chamada POST a um endpoint (depois de salvar, o app recarrega com GET).
+  Requisicao ultimoPost(String arquivo) =>
+      servidor.chamadasA(arquivo).where((c) => c.metodo == 'POST').last;
+
   Future<void> entrarComo(String login) async {
     final r = await app.login(login, ServidorFalso.senhaDeTeste);
-    expect(r.temErro, isFalse, reason: r.erros.join(', '));
+    expect(r.erros, isEmpty);
   }
 
-  group('login', () {
+  group('sessão', () {
     test(
-      'administrador entra e passa a enviar o token nas chamadas seguintes',
+      'login guarda o usuário e envia o token nas chamadas seguintes',
       () async {
         await entrarComo('admin');
-
         expect(app.estaLogado, isTrue);
         expect(app.ehAdmin, isTrue);
-        expect(app.usuarioLogado!.nome, 'Admin de Testes');
+        expect(app.usuarioLogado!.administradorPrincipal, isTrue);
 
-        await app.carregarResumo();
-        final chamada = servidor.chamadasA('dashboard.php').single;
+        await app.carregarEstoques();
+        final chamada = servidor.chamadasA('estoques.php').last;
         expect(
           chamada.cabecalhos['Authorization'],
           'Bearer ${ServidorFalso.token}',
@@ -41,440 +49,415 @@ void main() {
       },
     );
 
-    test('o corpo do login leva só login e senha', () async {
-      await app.login('  admin  ', ServidorFalso.senhaDeTeste);
-      final corpo = servidor.chamadasA('login.php').single.corpo;
-      expect(corpo, {'login': 'admin', 'senha': ServidorFalso.senhaDeTeste});
-    });
-
-    test('funcionário entra, mas não é administrador', () async {
-      await entrarComo('maria.souza');
-      expect(app.estaLogado, isTrue);
-      expect(app.ehAdmin, isFalse);
-    });
-
-    test(
-      'senha errada mostra a mensagem do servidor e não cria sessão',
-      () async {
-        final r = await app.login('admin', 'errada');
-        expect(r.erros, ['Login ou senha inválidos.']);
-        expect(app.estaLogado, isFalse);
-      },
-    );
-
-    test('conta inativa é recusada com explicação', () async {
-      final r = await app.login('joao.silva', ServidorFalso.senhaDeTeste);
-      expect(r.erros.single, contains('inativa'));
+    test('senha errada, conta inativa e campos vazios', () async {
+      expect((await app.login('admin', 'errada')).erros, [
+        'Login ou senha inválidos.',
+      ]);
+      expect(
+        (await app.login(
+          'joao.silva',
+          ServidorFalso.senhaDeTeste,
+        )).erros.single,
+        contains('inativa'),
+      );
+      expect((await app.login('', '')).erros, ['Preencha todos os campos.']);
       expect(app.estaLogado, isFalse);
-    });
-
-    test('campos vazios nem chegam ao servidor', () async {
-      final r = await app.login('   ', '');
-      expect(r.erros, ['Credenciais inválidas.']);
-      expect(servidor.requisicoes, isEmpty);
     });
 
     test('servidor fora do ar vira mensagem amigável', () async {
       servidor.semConexao = true;
       final r = await app.login('admin', ServidorFalso.senhaDeTeste);
       expect(r.erros.single, contains('Não foi possível conectar ao servidor'));
-      expect(app.estaLogado, isFalse);
+      final status = await app.verificarServidor();
+      expect(status.conectado, isFalse);
     });
 
-    test('logout encerra a sessão e esquece o token', () async {
-      await entrarComo('admin');
-      await app.logout();
-
-      expect(app.estaLogado, isFalse);
-      expect(servidor.chamadasA('logout.php'), hasLength(1));
-
-      // Sem token, a próxima chamada é recusada pelo servidor
-      final resposta = await app.carregarResumo();
-      expect(resposta.ok, isFalse);
-    });
-  });
-
-  group('sessão expirada', () {
-    test(
-      'quando o servidor responde 401 o app volta ao login com um aviso',
-      () async {
-        await entrarComo('admin');
-        servidor.sessaoExpirada = true;
-
-        final resposta = await app.carregarResumo();
-
-        expect(resposta.ok, isFalse);
-        expect(app.estaLogado, isFalse);
-        expect(app.avisoLogin, 'Sessão expirada. Faça login novamente.');
-      },
-    );
-
-    test('ações também derrubam a sessão', () async {
+    test('sessão expirada (401) volta ao login com aviso', () async {
       await entrarComo('admin');
       servidor.sessaoExpirada = true;
-
-      final r = await app.cadastrarUsuario(
-        nome: 'Fulano',
-        login: 'fulano',
-        senha: 'x',
-        confirmar: 'x',
-        tipo: TipoUsuario.usuario,
-        status: StatusConta.ativo,
-      );
-
+      final r = await app.carregarEstoques();
       expect(r.temErro, isTrue);
       expect(app.estaLogado, isFalse);
+      expect(app.avisoLogin, contains('Sessão expirada'));
+    });
+
+    test('sair encerra a sessão e informa o motivo', () async {
+      await entrarComo('admin');
+      await app.logout();
+      expect(app.estaLogado, isFalse);
+      expect(app.avisoLogin, 'Você saiu do sistema.');
+      expect(servidor.chamadasA('logout.php'), isNotEmpty);
+    });
+
+    test('o tema salvo na conta é aplicado no login', () async {
+      String? temaAplicado;
+      app.aoCarregarTemaDaConta = (t) => temaAplicado = t;
+      servidor.usuarios['admin']!['tema'] = 'escuro';
+      await entrarComo('admin');
+      expect(temaAplicado, 'escuro');
+    });
+
+    test('mensagem de sucesso entre telas é entregue uma única vez', () {
+      app.definirMensagem('Sensor salvo.');
+      expect(app.consumirMensagem(), 'Sensor salvo.');
+      expect(app.consumirMensagem(), isNull);
     });
   });
 
-  group('gestão de usuários', () {
+  group('permissões', () {
     test(
-      'funcionário não consegue cadastrar, editar nem excluir (nem chega ao servidor)',
+      'usuário comum recebe "Acesso negado" sem chamar a API de gestão',
       () async {
         await entrarComo('maria.souza');
-        servidor.requisicoes.clear();
-
-        final cadastro = await app.cadastrarUsuario(
-          nome: 'Fulano',
-          login: 'fulano',
-          senha: 'Abc@1234',
-          confirmar: 'Abc@1234',
-          tipo: TipoUsuario.admin,
-          status: StatusConta.ativo,
-        );
-        final edicao = await app.atualizarUsuario(
-          id: 3,
-          nome: 'X',
-          login: 'x',
-          tipo: TipoUsuario.admin,
-          status: StatusConta.ativo,
-        );
-        final exclusao = await app.excluirUsuario(3);
-
-        for (final r in [cadastro, edicao, exclusao]) {
+        expect(app.ehAdmin, isFalse);
+        bool gestao(Requisicao c) =>
+            c.metodo == 'POST' && c.arquivo != 'login.php' ||
+            c.arquivo == 'usuarios.php';
+        final antes = servidor.requisicoes.where(gestao).length;
+        for (final r in [
+          await app.salvarEstoque(nome: 'Novo estoque'),
+          await app.desativarEstoque(1),
+          await app.definirStatusSensor(1, ativo: false),
+          await app.reconhecerAlerta(1),
+          await app.resolverAlerta(1),
+          await app.carregarUsuarios(),
+        ]) {
           expect(r.erros, ['Acesso negado.']);
         }
-        expect(servidor.chamadasA('usuarios.php'), isEmpty);
+        expect(servidor.requisicoes.where(gestao).length, antes);
       },
     );
 
-    test('cadastro envia os campos e devolve a mensagem do servidor', () async {
+    test('administrador não desativa a própria conta', () async {
       await entrarComo('admin');
-
-      final r = await app.cadastrarUsuario(
-        nome: '  Ana Lima ',
-        login: ' ana.lima ',
-        senha: 'Abc@1234',
-        confirmar: 'Abc@1234',
-        tipo: TipoUsuario.usuario,
-        status: StatusConta.ativo,
-      );
-
-      expect(r.mensagem, 'Usuário cadastrado com sucesso!');
-      final corpo = servidor.chamadasA('usuarios.php').last.corpo;
-      expect(corpo['acao'], 'cadastrar');
-      expect(corpo['nome'], 'Ana Lima'); // sem espaços nas pontas
-      expect(corpo['login'], 'ana.lima');
-      expect(corpo['tipo'], 'usuario');
-      expect(servidor.usuarios.containsKey('ana.lima'), isTrue);
+      final r = await app.desativarUsuario(1);
+      expect(r.erros.single, contains('própria conta'));
     });
-
-    test('erros de validação do servidor chegam como lista', () async {
-      await entrarComo('admin');
-
-      final r = await app.cadastrarUsuario(
-        nome: 'Maria',
-        login: 'maria.souza', // já existe
-        senha: 'Abc@1234',
-        confirmar: 'outra',
-        tipo: TipoUsuario.usuario,
-        status: StatusConta.ativo,
-      );
-
-      expect(r.temSucesso, isFalse);
-      expect(r.erros, [
-        'Este login já está em uso.',
-        'A confirmação da senha não confere.',
-      ]);
-    });
-
-    test(
-      'buscar por login: encontrado, inexistente e falha de rede são casos distintos',
-      () async {
-        await entrarComo('admin');
-
-        final achou = await app.buscarUsuarioPorLogin('maria.souza');
-        expect(achou.ok, isTrue);
-        expect(achou.dados!.nome, 'Maria Souza');
-
-        final naoAchou = await app.buscarUsuarioPorLogin('ninguem');
-        expect(naoAchou.ok, isTrue);
-        expect(naoAchou.dados, isNull);
-
-        servidor.semConexao = true;
-        final semRede = await app.buscarUsuarioPorLogin('maria.souza');
-        expect(semRede.ok, isFalse);
-        expect(semRede.erro, contains('Não foi possível conectar'));
-      },
-    );
-
-    test('o administrador não exclui a própria conta', () async {
-      await entrarComo('admin');
-      servidor.requisicoes.clear();
-
-      final r = await app.excluirUsuario(app.usuarioLogado!.id);
-
-      expect(r.erros, ['Você não pode desativar sua própria conta.']);
-      expect(servidor.chamadasA('usuarios.php'), isEmpty);
-    });
-
-    test('exclusão de outro usuário funciona', () async {
-      await entrarComo('admin');
-      final r = await app.excluirUsuario(2);
-      expect(r.mensagem, 'Usuário excluído com sucesso!');
-      expect(servidor.usuarios.containsKey('maria.souza'), isFalse);
-    });
-
-    test(
-      'editar a própria conta atualiza o nome mostrado na barra superior',
-      () async {
-        await entrarComo('admin');
-
-        final r = await app.atualizarUsuario(
-          id: app.usuarioLogado!.id,
-          nome: 'Administrador Geral',
-          login: 'admin',
-          tipo: TipoUsuario.admin,
-          status: StatusConta.ativo,
-        );
-
-        expect(r.temSucesso, isTrue);
-        expect(app.usuarioLogado!.nome, 'Administrador Geral');
-      },
-    );
   });
 
-  group('sensores', () {
-    test('cadastro valida nome e tipo antes de chamar o servidor', () async {
-      await entrarComo('admin');
-      servidor.requisicoes.clear();
+  group('estoques e sensores', () {
+    setUp(() => entrarComo('admin'));
 
-      final r = await app.cadastrarSensor(
-        nome: 'ab',
+    test('cadastra, edita e desativa estoque', () async {
+      var r = await app.salvarEstoque(nome: 'Câmara 2', localizacao: 'Bloco B');
+      expect(r.mensagem, 'Estoque salvo com sucesso.');
+      expect(app.estoques.map((e) => e.nome), contains('Câmara 2'));
+
+      r = await app.salvarEstoque(id: 1, nome: 'Galpão Principal', ativo: true);
+      expect(r.erros, isEmpty);
+      expect(ultimoPost('estoques.php').corpo['acao'], 'atualizar');
+
+      r = await app.desativarEstoque(1);
+      expect(r.erros, isEmpty);
+      expect(ultimoPost('estoques.php').corpo['confirmacao'], 'desativar');
+      expect(app.estoques.firstWhere((e) => e.id == 1).ativo, isFalse);
+
+      expect(
+        (await app.salvarEstoque(nome: 'ab')).erros.single,
+        contains('3 caracteres'),
+      );
+      expect((await app.buscarEstoque(99)).ok, isFalse);
+    });
+
+    test('cadastra sensor com limites e valida antes de enviar', () async {
+      await app.carregarEstoques();
+      final estoque = app.estoques.first;
+      var r = await app.salvarSensor(
+        nome: 'Sensor Novo',
+        tipo: TipoSensor.umidade,
+        estoque: estoque,
+        localizacao: '',
+        status: StatusSensor.ativo,
+        intervaloComunicacao: 600,
+        limites: const LimitesDoSensor(atencaoMin: 35, atencaoMax: 80),
+      );
+      expect(r.mensagem, 'Sensor cadastrado com sucesso!');
+      final corpo = ultimoPost('sensores.php').corpo;
+      expect(corpo['estoque_id'], estoque.id);
+      expect(corpo['limite_atencao_min'], 35);
+      expect(
+        corpo.containsKey('limite_critico_max'),
+        isTrue,
+        reason: 'nulo limpa o limite',
+      );
+
+      final antes = servidor.requisicoes.length;
+      r = await app.salvarSensor(
+        nome: 'x',
         tipo: null,
         estoque: null,
         localizacao: '',
         status: StatusSensor.ativo,
+        intervaloComunicacao: 0,
+        limites: const LimitesDoSensor(atencaoMax: 50, criticoMax: 40),
       );
-
-      expect(r.erros, [
-        'Nome do sensor deve ter ao menos 3 caracteres.',
-        'Tipo de sensor inválido.',
-        'Selecione o estoque do sensor.',
-      ]);
-      expect(servidor.chamadasA('sensores.php'), isEmpty);
+      expect(r.erros.length, 5);
+      expect(servidor.requisicoes.length, antes);
     });
 
-    test('funcionário não gerencia sensores', () async {
-      await entrarComo('maria.souza');
-      final r = await app.cadastrarSensor(
-        nome: 'Sensor novo',
-        tipo: TipoSensor.uv,
-        estoque: null,
-        localizacao: '',
-        status: StatusSensor.ativo,
-      );
-      expect(r.erros, ['Acesso negado.']);
-    });
-  });
-
-  group('estoques', () {
-    test('carrega os três estados independentes', () async {
-      await entrarComo('maria.souza');
-      final r = await app.carregarEstoques();
-      expect(r.temErro, isFalse);
-      final e = app.estoques.single;
-      expect(e.condicao.chave, 'atencao');
-      expect(e.comunicacao.chave, 'parcial');
-      expect(e.ativo, isTrue);
-    });
-
-    test('funcionário não cadastra estoque', () async {
-      await entrarComo('maria.souza');
-      final r = await app.cadastrarEstoque(nome: 'Novo');
-      expect(r.erros, ['Acesso negado.']);
-    });
-
-    test('administrador desativa estoque (histórico preservado)', () async {
-      await entrarComo('admin');
-      await app.carregarEstoques();
-      final r = await app.desativarEstoque(1);
-      expect(r.temErro, isFalse);
-      expect(servidor.estoques.first['status'], 'inativo');
+    test('busca sensor por id e altera a situação', () async {
+      final s = (await app.buscarSensor(1)).dados!;
+      expect(s.nome, 'Sensor Estufa');
+      expect(s.limites.criticoMax, 35);
+      expect((await app.definirStatusSensor(1, ativo: false)).erros, isEmpty);
+      expect(ultimoPost('sensores.php').corpo['novo_status'], 'inativo');
+      expect((await app.buscarSensor(42)).erro, contains('inexistente'));
     });
   });
 
   group('alertas', () {
-    test('reconhecer muda o status para reconhecido', () async {
-      await entrarComo('admin');
-      final r = await app.reconhecerAlerta(1);
-      expect(r.temErro, isFalse);
-      expect(
-        app.alertas.firstWhere((a) => a.id == 1).status.chave,
-        'reconhecido',
-      );
+    setUp(() => entrarComo('admin'));
+
+    test('consulta com filtros combinados e paginação', () async {
+      final p = (await app.consultarAlertas(
+        filtro: FiltroAlertas(
+          estoqueId: 1,
+          severidade: Severidade.critico,
+          status: StatusAlerta.pendente,
+          dataInicial: DateTime(2026, 10, 1),
+          dataFinal: DateTime(2026, 10, 9),
+        ),
+        porPagina: 25,
+      )).dados!;
+      final q = servidor.chamadasA('alertas.php').last.query;
+      expect(q['severidade'], 'critico');
+      expect(q['status'], 'pendente');
+      expect(q['data_inicial'], '2026-10-01');
+      expect(q['data_final'], '2026-10-09');
+      expect(q['por_pagina'], '25');
+      expect(p.alertas.single.id, 1);
+      expect(p.contagem[Severidade.critico], 1);
     });
 
-    test(
-      'carregar alertas traz também os limites automáticos do servidor',
-      () async {
-        await entrarComo('maria.souza');
-        final r = await app.carregarAlertas();
+    test('reconhece, resolve com observações e cria alerta manual', () async {
+      expect((await app.reconhecerAlerta(1)).mensagem, 'Alerta reconhecido.');
+      final r = await app.resolverAlerta(1, observacoes: '  Porta fechada.  ');
+      expect(r.erros, isEmpty);
+      expect(ultimoPost('alertas.php').corpo['observacoes'], 'Porta fechada.');
 
-        expect(r.temErro, isFalse);
-        expect(app.alertas, hasLength(3));
-        expect(app.limitesAlerta, hasLength(6));
-        expect(
-          app.limitesAlerta[TipoSensor.temperatura]!.maximos[Severidade
-              .critico],
-          35,
-        );
-      },
-    );
+      final sensor = (await app.buscarSensor(1)).dados!;
+      final criado = await app.criarAlerta(
+        sensor: sensor,
+        severidade: Severidade.info,
+        mensagem: 'Manutenção amanhã',
+      );
+      expect(criado.mensagem, 'Alerta criado com sucesso.');
+      expect(ultimoPost('alertas.php').corpo.containsKey('valor'), isFalse);
 
-    test(
-      'funcionário não cria alerta nem registra leitura (nem chama o servidor)',
-      () async {
-        await entrarComo('maria.souza');
-        await app.carregarSensores();
-        final sensor = app.sensores.first;
-
-        final criar = await app.criarAlerta(
-          sensor: sensor,
-          severidade: Severidade.info,
-          mensagem: 'Teste de alerta',
-        );
-        final leitura = await app.registrarLeitura(sensor: sensor, valor: '40');
-
-        expect(criar.erros, ['Acesso negado.']);
-        expect(leitura.erros, ['Acesso negado.']);
-        expect(
-          servidor.chamadasA('leituras.php').where((r) => r.metodo == 'POST'),
-          isEmpty,
-        );
-        expect(
-          servidor.chamadasA('alertas.php').where((r) => r.metodo == 'POST'),
-          isEmpty,
-        );
-      },
-    );
-
-    test('criarAlerta confere os campos antes de chamar o servidor', () async {
-      await entrarComo('admin');
-      final r = await app.criarAlerta(
+      final invalido = await app.criarAlerta(
         sensor: null,
         severidade: null,
-        mensagem: 'ab',
+        mensagem: 'x',
       );
+      expect(invalido.erros.length, 3);
+    });
 
-      expect(r.erros, hasLength(3));
+    test('leitura acima do limite avisa sobre o alerta gerado', () async {
+      final sensor = (await app.buscarSensor(1)).dados!;
+      final r = await app.registrarLeitura(sensor: sensor, valor: '36,5');
       expect(
-        servidor.chamadasA('alertas.php').where((r) => r.metodo == 'POST'),
-        isEmpty,
+        r.mensagem,
+        contains('Consulte o alerta gerado na listagem de alertas.'),
+      );
+      final normal = await app.registrarLeitura(sensor: sensor, valor: '20');
+      expect(normal.mensagem, 'Leitura registrada.');
+      expect(
+        (await app.registrarLeitura(sensor: sensor, valor: ' ')).erros,
+        isNotEmpty,
       );
     });
 
-    test('administrador cria alerta e a lista é recarregada', () async {
-      await entrarComo('admin');
-      await app.carregarSensores();
-      await app.carregarAlertas();
+    test('exporta CSV e PDF com todos os alertas do filtro', () async {
+      final csv = (await app.exportarAlertas(
+        'csv',
+        const FiltroAlertas(estoqueId: 1),
+      )).dados!;
+      expect(utf8.decode(csv), contains('Temperatura acima do limite'));
+      expect(servidor.chamadasA('alertas.php').last.query['formato'], 'csv');
+      final pdf = (await app.exportarAlertas(
+        'pdf',
+        const FiltroAlertas(),
+      )).dados!;
+      expect(utf8.decode(pdf), startsWith('%PDF'));
+    });
+  });
 
-      final r = await app.criarAlerta(
-        sensor: app.sensores.first,
-        severidade: Severidade.critico,
-        mensagem: '  Vazamento detectado  ',
-        valor: ' 12,5 ',
-      );
+  group('leituras e relatório', () {
+    setUp(() => entrarComo('admin'));
 
-      expect(r.mensagem, 'Alerta criado com sucesso.');
-      expect(app.alertas, hasLength(4));
-      expect(
-        servidor
-            .chamadasA('alertas.php')
-            .where((r) => r.metodo == 'POST')
-            .single
-            .corpo,
-        {
-          'acao': 'criar',
-          'sensor_id': 1,
-          'severidade': 'critico',
-          'mensagem': 'Vazamento detectado',
-          'valor': '12,5',
-        },
-      );
+    test('série usa `pontos` por sensor, lacunas, atuais e janela', () async {
+      final s = (await app.carregarLeituras(
+        TipoSensor.temperatura,
+        horas: 48,
+      )).dados!;
+      expect(s.pontos.length, 12);
+      expect(s.porSensor.keys, [1]);
+      expect(s.lacunas.single.segundos, 3600);
+      expect(s.atuais.single.nome, 'Sensor Estufa');
+      expect(s.janelaInicio, isNotNull);
+      expect(servidor.chamadasA('leituras.php').last.query['horas'], '48');
     });
 
     test(
-      'valor em branco vai como nulo e erro do servidor volta para a tela',
+      'com datas, a consulta usa o período e não a janela de horas',
       () async {
-        await entrarComo('admin');
-        await app.carregarSensores();
-
-        await app.criarAlerta(
-          sensor: app.sensores.first,
-          severidade: Severidade.info,
-          mensagem: 'Sem valor medido',
+        await app.carregarLeituras(
+          TipoSensor.temperatura,
+          dataIni: DateTime(2026, 10, 1),
+          dataFim: DateTime(2026, 10, 9),
         );
-        expect(
-          servidor
-              .chamadasA('alertas.php')
-              .where((r) => r.metodo == 'POST')
-              .single
-              .corpo['valor'],
-          isNull,
-        );
-
-        final inativo = app.sensores.firstWhere(
-          (s) => s.status == StatusSensor.inativo,
-        );
-        final leitura = await app.registrarLeitura(sensor: inativo, valor: '3');
-        expect(leitura.erros.single, contains('inativo'));
+        final q = servidor.chamadasA('leituras.php').last.query;
+        expect(q['data_ini'], '2026-10-01');
+        expect(q['data_fim'], '2026-10-09');
+        expect(q.containsKey('horas'), isFalse);
       },
     );
 
     test(
-      'registrar leitura acima do limite devolve a mensagem do alerta automático',
+      'relatório paginado traz resumo e alertas; exportação completa',
       () async {
-        await entrarComo('admin');
-        await app.carregarSensores();
-
-        final r = await app.registrarLeitura(
-          sensor: app.sensores.first,
-          valor: '36,4',
+        final filtro = FiltroRelatorio(
+          inicio: DateTime(2026, 10, 2),
+          fim: DateTime(2026, 10, 9),
+          tipo: TipoSensor.temperatura,
+          estoqueId: 1,
         );
+        final r = (await app.carregarRelatorio(
+          filtro,
+          pagina: 2,
+          porPagina: 50,
+        )).dados!;
+        final q = servidor.chamadasA('relatorio.php').last.query;
+        expect(q['sensor'], 'temperatura');
+        expect(q['pagina'], '2');
+        expect(q['por_pagina'], '50');
+        expect(r.resumo.single.media, 28.25);
+        expect(r.alertas, isNotEmpty);
+        expect(r.leituras.last.situacao, 'atencao');
 
-        expect(r.mensagem, contains('Alerta crítico gerado automaticamente'));
-        expect(app.alertas.where((a) => !a.resolvido), hasLength(3));
+        final pdf = (await app.exportarRelatorio('pdf', filtro)).dados!;
+        expect(utf8.decode(pdf), startsWith('%PDF'));
       },
     );
   });
 
-  group('servidor', () {
+  group('usuários', () {
+    setUp(() => entrarComo('admin'));
+
+    test('cadastra com estoques autorizados, edita e desativa', () async {
+      var r = await app.cadastrarUsuario(
+        nome: 'Carlos Lima',
+        login: 'carlos.lima',
+        senha: 'Teste@12345',
+        confirmar: 'Teste@12345',
+        tipo: TipoUsuario.usuario,
+        status: StatusConta.ativo,
+        estoqueIds: [1, 2],
+      );
+      expect(r.erros, isEmpty);
+      expect(ultimoPost('usuarios.php').corpo['estoque_ids'], [1, 2]);
+      final carlos = app.usuarios.firstWhere((u) => u.login == 'carlos.lima');
+      expect(carlos.estoqueIds, [1, 2]);
+
+      r = await app.atualizarUsuario(
+        id: carlos.id,
+        nome: 'Carlos A. Lima',
+        login: 'carlos.lima',
+        tipo: TipoUsuario.usuario,
+        status: StatusConta.ativo,
+      );
+      expect(r.erros, isEmpty);
+      expect(
+        ultimoPost('usuarios.php').corpo.containsKey('estoque_ids'),
+        isFalse,
+        reason: 'nulo preserva os vínculos',
+      );
+
+      r = await app.desativarUsuario(carlos.id);
+      expect(r.erros, isEmpty);
+      expect(app.usuarios.firstWhere((u) => u.id == carlos.id).ativo, isFalse);
+    });
+
+    test('erros de validação do servidor aparecem como lista', () async {
+      final r = await app.cadastrarUsuario(
+        nome: 'ab',
+        login: 'admin',
+        senha: 'a',
+        confirmar: 'b',
+        tipo: TipoUsuario.usuario,
+        status: StatusConta.ativo,
+      );
+      expect(r.erros, hasLength(3));
+    });
+
+    test('editar a própria conta atualiza o cabeçalho', () async {
+      await app.atualizarUsuario(
+        id: 1,
+        nome: 'Admin Renomeado',
+        login: 'admin',
+        tipo: TipoUsuario.admin,
+        status: StatusConta.ativo,
+      );
+      expect(app.usuarioLogado!.nome, 'Admin Renomeado');
+    });
+  });
+
+  group('Configurações pessoais', () {
+    setUp(() => entrarComo('maria.souza'));
+
+    test('salva nome e foto numa única gravação (multipart)', () async {
+      final r = await app.salvarConta(
+        nome: 'Maria S. Souza',
+        foto: [1, 2, 3],
+        nomeArquivoFoto: 'eu.png',
+      );
+      expect(r.mensagem, 'Sua conta foi atualizada.');
+      final chamada = ultimoPost('conta.php');
+      expect(chamada.corpo['multipart'], isTrue);
+      expect(chamada.corpo['nome'], 'Maria S. Souza');
+      expect(app.usuarioLogado!.nome, 'Maria S. Souza');
+      expect(app.fotoPerfil, isNotNull);
+
+      expect(
+        (await app.salvarConta(
+          nome: 'Maria S. Souza',
+          removerFoto: true,
+        )).erros,
+        isEmpty,
+      );
+      expect(app.fotoPerfil, isNull);
+    });
+
     test(
-      'testarEndereco informa a versão quando o servidor responde',
+      'erros por campo do servidor (objeto) viram mensagens legíveis',
       () async {
-        final status = await app.testarEndereco('192.168.0.10/tcc/api');
-        expect(status.conectado, isTrue);
-        expect(status.mensagem, contains('ÁKRON v2.0'));
-        expect(servidor.requisicoes.single.arquivo, 'status.php');
+        final r = await app.salvarConta(
+          nome: 'Maria Souza',
+          senhaAtual: 'errada',
+          senha: 'Nova@12345',
+          confirmarSenha: 'Nova@12345',
+        );
+        expect(r.erros, ['A senha atual não confere.']);
       },
     );
 
-    test('testarEndereco informa o problema quando não conecta', () async {
-      servidor.semConexao = true;
-      final status = await app.testarEndereco('192.168.0.10/tcc/api');
-      expect(status.conectado, isFalse);
-      expect(status.mensagem, contains('http://192.168.0.10/tcc/api'));
+    test('validações locais antes de enviar', () async {
+      final r = await app.salvarConta(
+        nome: 'Ma',
+        senha: 'Nova@12345',
+        confirmarSenha: 'Outra@12345',
+      );
+      expect(r.erros, [
+        'Informe seu nome completo.',
+        'Informe a senha atual.',
+        'As senhas não coincidem.',
+      ]);
+    });
+
+    test('tema é salvo na conta', () async {
+      expect((await app.salvarTemaDaConta('claro')).erros, isEmpty);
+      expect(ultimoPost('conta.php').corpo, {'acao': 'tema', 'tema': 'claro'});
+      expect(app.usuarioLogado!.tema, 'claro');
     });
   });
 }

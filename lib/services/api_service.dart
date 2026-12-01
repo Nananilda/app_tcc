@@ -23,6 +23,13 @@ class SessaoExpiradaException extends ApiException {
   const SessaoExpiradaException(super.mensagem);
 }
 
+/// Filtros comuns de consulta (estoque, sensor, tipo e período), no formato
+/// esperado pela API. Valores nulos/vazios são omitidos.
+Map<String, String> _filtros(Map<String, Object?> campos) => {
+  for (final e in campos.entries)
+    if (e.value != null && '${e.value}'.isNotEmpty) e.key: '${e.value}',
+};
+
 /// Cliente HTTP dos endpoints `api/*.php` do backend ÁKRON.
 ///
 /// Autenticação: o login devolve um `token`, que este serviço guarda e envia em
@@ -53,7 +60,9 @@ class ApiService {
 
   Uri _uri(String caminho, [Map<String, String>? query]) {
     final uri = Uri.parse('${ApiConfig.baseUrl}/$caminho');
-    return query == null ? uri : uri.replace(queryParameters: query);
+    return query == null || query.isEmpty
+        ? uri
+        : uri.replace(queryParameters: query);
   }
 
   /// Executa a requisição tratando timeout e falhas de rede de forma uniforme.
@@ -110,6 +119,10 @@ class ApiService {
         'Resposta inesperada do servidor (HTTP ${resposta.statusCode}). '
         'Verifique se o endereço aponta para a pasta "api" do sistema.',
       );
+    } on TypeError {
+      throw ApiException(
+        'Resposta inesperada do servidor (HTTP ${resposta.statusCode}).',
+      );
     }
 
     final mensagem = corpo['mensagem'] as String?;
@@ -122,9 +135,42 @@ class ApiService {
       );
     }
     if (resposta.statusCode >= 500) {
-      throw ApiException(mensagem ?? 'Erro interno do servidor.');
+      throw ApiException(
+        (mensagem == null || mensagem.isEmpty)
+            ? 'Erro interno do servidor.'
+            : mensagem,
+      );
     }
     return corpo;
+  }
+
+  /// Baixa um arquivo (CSV/PDF) gerado pela API.
+  Future<List<int>> _baixar(String caminho, Map<String, String> query) async {
+    try {
+      final resposta = await _client
+          .get(
+            _uri(caminho, query),
+            headers: {if (_token != null) 'Authorization': 'Bearer $_token'},
+          )
+          .timeout(const Duration(seconds: 60));
+      final tipo = resposta.headers['content-type'] ?? '';
+      if (resposta.statusCode == 200 && !tipo.contains('json')) {
+        return resposta.bodyBytes;
+      }
+      // Erro da API vem em JSON; reaproveita o tratamento de 401/422.
+      final corpo = _decodificar(resposta);
+      throw ApiException(
+        (corpo['mensagem'] as String?)?.isNotEmpty == true
+            ? corpo['mensagem'] as String
+            : 'Não foi possível gerar o arquivo.',
+      );
+    } on TimeoutException {
+      throw const ApiException('O servidor demorou demais para responder.');
+    } on http.ClientException {
+      throw ApiException(
+        'Não foi possível conectar ao servidor (${ApiConfig.baseUrl}).',
+      );
+    }
   }
 
   // ── Servidor e sessão ───────────────────────────────────────────────────
@@ -165,10 +211,8 @@ class ApiService {
 
   // ── Painel ──────────────────────────────────────────────────────────────
 
-  Future<Map<String, dynamic>> dashboard({int? estoqueId}) => _get(
-    'dashboard.php',
-    estoqueId == null ? null : {'estoque_id': '$estoqueId'},
-  );
+  Future<Map<String, dynamic>> dashboard({int? estoqueId}) =>
+      _get('dashboard.php', _filtros({'estoque_id': estoqueId}));
 
   // ── Estoques ────────────────────────────────────────────────────────────
 
@@ -221,10 +265,11 @@ class ApiService {
   // ── Sensores ────────────────────────────────────────────────────────────
 
   /// Sensores visíveis ao usuário; [estoqueId] filtra por estoque.
-  Future<Map<String, dynamic>> listarSensores({int? estoqueId}) => _get(
-    'sensores.php',
-    estoqueId == null ? null : {'estoque_id': '$estoqueId'},
-  );
+  Future<Map<String, dynamic>> listarSensores({int? estoqueId}) =>
+      _get('sensores.php', _filtros({'estoque_id': estoqueId}));
+
+  Future<Map<String, dynamic>> buscarSensor(int id) =>
+      _get('sensores.php', {'id': '$id'});
 
   Future<Map<String, dynamic>> cadastrarSensor({
     required String nome,
@@ -270,6 +315,7 @@ class ApiService {
     });
   }
 
+  /// Ativa ou desativa um sensor (o histórico é sempre preservado).
   Future<Map<String, dynamic>> alternarStatusSensor({
     required int sensorId,
     required String novoStatus,
@@ -283,20 +329,68 @@ class ApiService {
 
   // ── Alertas ─────────────────────────────────────────────────────────────
 
-  /// Lista paginada (50 por página). Filtros opcionais: [estoqueId],
-  /// [severidade] (info/atencao/critico) e [status]
-  /// (pendente/reconhecido/normalizado/resolvido).
+  Map<String, String> _filtrosAlertas({
+    int? estoqueId,
+    int? sensorId,
+    String? severidade,
+    String? status,
+    String? dataInicial,
+    String? dataFinal,
+  }) => _filtros({
+    'estoque_id': estoqueId,
+    'sensor_id': sensorId,
+    'severidade': severidade,
+    'status': status,
+    'data_inicial': dataInicial,
+    'data_final': dataFinal,
+  });
+
+  /// Lista paginada de alertas com filtros combinados (como na página web).
+  /// [porPagina]: 10, 25, 50 ou 100.
   Future<Map<String, dynamic>> listarAlertas({
     int pagina = 1,
+    int porPagina = 50,
     int? estoqueId,
-    String severidade = '',
-    String status = '',
+    int? sensorId,
+    String? severidade,
+    String? status,
+    String? dataInicial,
+    String? dataFinal,
   }) {
     return _get('alertas.php', {
       'pagina': '$pagina',
-      if (estoqueId != null) 'estoque_id': '$estoqueId',
-      if (severidade.isNotEmpty) 'severidade': severidade,
-      if (status.isNotEmpty) 'status': status,
+      'por_pagina': '$porPagina',
+      ..._filtrosAlertas(
+        estoqueId: estoqueId,
+        sensorId: sensorId,
+        severidade: severidade,
+        status: status,
+        dataInicial: dataInicial,
+        dataFinal: dataFinal,
+      ),
+    });
+  }
+
+  /// Baixa TODOS os alertas dos filtros em `csv` ou `pdf`.
+  Future<List<int>> baixarAlertas({
+    required String formato,
+    int? estoqueId,
+    int? sensorId,
+    String? severidade,
+    String? status,
+    String? dataInicial,
+    String? dataFinal,
+  }) {
+    return _baixar('alertas.php', {
+      'formato': formato,
+      ..._filtrosAlertas(
+        estoqueId: estoqueId,
+        sensorId: sensorId,
+        severidade: severidade,
+        status: status,
+        dataInicial: dataInicial,
+        dataFinal: dataFinal,
+      ),
     });
   }
 
@@ -330,7 +424,7 @@ class ApiService {
       'sensor_id': sensorId,
       'severidade': severidade,
       'mensagem': mensagem,
-      'valor': valor,
+      'valor': ?valor,
     });
   }
 
@@ -392,30 +486,57 @@ class ApiService {
       'status': status,
       'senha': senha,
       'confirmar_senha': confirmarSenha,
-      if (estoqueIds != null) 'estoque_ids': estoqueIds,
+      'estoque_ids': ?estoqueIds,
     });
   }
 
-  /// A API desativa a conta (preserva o histórico); `excluir` é alias.
-  Future<Map<String, dynamic>> excluirUsuario(int id) {
+  /// A API desativa a conta (preserva o histórico).
+  Future<Map<String, dynamic>> desativarUsuario(int id) {
     return _post('usuarios.php', {'acao': 'desativar', 'id': id});
   }
 
   // ── Leituras e relatórios ───────────────────────────────────────────────
 
+  /// Série de um tipo de medição. Sem datas, usa a janela móvel de [horas].
   Future<Map<String, dynamic>> leituras({
     required String sensor,
-    required int horas,
+    int horas = 24,
     int? estoqueId,
     int? sensorId,
+    String? dataIni,
+    String? dataFim,
   }) {
-    return _get('leituras.php', {
-      'sensor': sensor,
-      'horas': '$horas',
-      if (estoqueId != null) 'estoque_id': '$estoqueId',
-      if (sensorId != null) 'sensor_id': '$sensorId',
-    });
+    final comDatas = (dataIni ?? '').isNotEmpty || (dataFim ?? '').isNotEmpty;
+    return _get(
+      'leituras.php',
+      _filtros({
+        'sensor': sensor,
+        'horas': comDatas ? null : horas,
+        'estoque_id': estoqueId,
+        'sensor_id': sensorId,
+        'data_ini': dataIni,
+        'data_fim': dataFim,
+      }),
+    );
   }
+
+  Map<String, String> _filtrosRelatorio({
+    required String dataIni,
+    required String dataFim,
+    String sensor = '',
+    String valMin = '',
+    String valMax = '',
+    int? estoqueId,
+    int? sensorId,
+  }) => _filtros({
+    'data_ini': dataIni,
+    'data_fim': dataFim,
+    'sensor': sensor,
+    'val_min': valMin,
+    'val_max': valMax,
+    'estoque_id': estoqueId,
+    'sensor_id': sensorId,
+  });
 
   Future<Map<String, dynamic>> relatorio({
     required String dataIni,
@@ -426,51 +547,20 @@ class ApiService {
     int? estoqueId,
     int? sensorId,
     int pagina = 1,
-    int porPagina = 50,
+    int porPagina = 25,
   }) {
     return _get('relatorio.php', {
-      'data_ini': dataIni,
-      'data_fim': dataFim,
-      'sensor': sensor,
-      'val_min': valMin,
-      'val_max': valMax,
-      if (estoqueId != null) 'estoque_id': '$estoqueId',
-      if (sensorId != null) 'sensor_id': '$sensorId',
+      ..._filtrosRelatorio(
+        dataIni: dataIni,
+        dataFim: dataFim,
+        sensor: sensor,
+        valMin: valMin,
+        valMax: valMax,
+        estoqueId: estoqueId,
+        sensorId: sensorId,
+      ),
       'pagina': '$pagina',
       'por_pagina': '$porPagina',
-    });
-  }
-
-  // ── Conta (perfil e preferências do próprio usuário) ────────────────────
-
-  Future<Map<String, dynamic>> conta() => _get('conta.php');
-
-  /// Salva o nome do perfil (obrigatório na API). A identidade e as
-  /// permissões vêm da sessão — a API recusa `id`, `tipo`, `status` etc.
-  Future<Map<String, dynamic>> salvarConta({
-    required String nome,
-    String? tema,
-  }) {
-    return _post('conta.php', {'nome': nome, if (tema != null) 'tema': tema});
-  }
-
-  /// Salva SÓ a preferência visual (`claro`, `escuro` ou `automatico`).
-  Future<Map<String, dynamic>> salvarTema(String tema) {
-    return _post('conta.php', {'acao': 'tema', 'tema': tema});
-  }
-
-  /// Troca a senha da PRÓPRIA conta (a API exige reenviar o nome).
-  Future<Map<String, dynamic>> trocarSenhaComNome({
-    required String nome,
-    required String senhaAtual,
-    required String senha,
-    required String confirmarSenha,
-  }) {
-    return _post('conta.php', {
-      'nome': nome,
-      'senha_atual': senhaAtual,
-      'senha': senha,
-      'confirmar_senha': confirmarSenha,
     });
   }
 
@@ -485,65 +575,69 @@ class ApiService {
     String valMax = '',
     int? estoqueId,
     int? sensorId,
-  }) async {
-    try {
-      final resposta = await _client
-          .get(
-            _uri('relatorio.php', {
-              'formato': formato,
-              'data_ini': dataIni,
-              'data_fim': dataFim,
-              'sensor': sensor,
-              'val_min': valMin,
-              'val_max': valMax,
-              if (estoqueId != null) 'estoque_id': '$estoqueId',
-              if (sensorId != null) 'sensor_id': '$sensorId',
-            }),
-            headers: {if (_token != null) 'Authorization': 'Bearer $_token'},
-          )
-          .timeout(ApiConfig.timeout);
-      final tipo = resposta.headers['content-type'] ?? '';
-      if (resposta.statusCode == 200 && !tipo.contains('json')) {
-        return resposta.bodyBytes;
-      }
-      // Erro da API vem em JSON; reaproveita o tratamento de 401/422.
-      _decodificar(resposta);
-      throw const ApiException('Não foi possível gerar o arquivo.');
-    } on TimeoutException {
-      throw const ApiException('O servidor demorou demais para responder.');
-    } on http.ClientException {
-      throw ApiException(
-        'Não foi possível conectar ao servidor (${ApiConfig.baseUrl}).',
-      );
-    }
+  }) {
+    return _baixar('relatorio.php', {
+      'formato': formato,
+      ..._filtrosRelatorio(
+        dataIni: dataIni,
+        dataFim: dataFim,
+        sensor: sensor,
+        valMin: valMin,
+        valMax: valMax,
+        estoqueId: estoqueId,
+        sensorId: sensorId,
+      ),
+    });
   }
 
-  /// Envia a foto do perfil (JPEG/PNG até 2 MB; o servidor valida e
-  /// redimensiona). A API exige reenviar o nome em toda gravação.
-  Future<Map<String, dynamic>> enviarFoto({
+  // ── Conta (Configurações pessoais) ──────────────────────────────────────
+
+  Future<Map<String, dynamic>> conta() => _get('conta.php');
+
+  /// Salva SÓ a preferência visual (`claro`, `escuro` ou `automatico`).
+  Future<Map<String, dynamic>> salvarTema(String tema) {
+    return _post('conta.php', {'acao': 'tema', 'tema': tema});
+  }
+
+  /// "Salvar alterações" das Configurações pessoais, numa única gravação
+  /// (como o formulário web): nome, senha (opcional) e foto (opcional).
+  /// A identidade e as permissões vêm da sessão — a API recusa `id`, `tipo`...
+  Future<Map<String, dynamic>> salvarConta({
     required String nome,
-    required List<int> bytes,
-    required String nomeArquivo,
+    String senhaAtual = '',
+    String senha = '',
+    String confirmarSenha = '',
+    List<int>? foto,
+    String? nomeArquivoFoto,
+    bool removerFoto = false,
   }) {
-    final extensao = nomeArquivo.toLowerCase().endsWith('.png') ? 'png' : 'jpeg';
+    final campos = <String, String>{
+      'nome': nome,
+      if (senha.isNotEmpty || confirmarSenha.isNotEmpty) ...{
+        'senha_atual': senhaAtual,
+        'senha': senha,
+        'confirmar_senha': confirmarSenha,
+      },
+      if (removerFoto && foto == null) 'remover_foto': '1',
+    };
+    if (foto == null) return _post('conta.php', campos);
+
+    final arquivo = nomeArquivoFoto ?? 'foto.jpg';
+    final extensao = arquivo.toLowerCase().endsWith('.png') ? 'png' : 'jpeg';
     return _enviar(() async {
       final pedido = http.MultipartRequest('POST', _uri('conta.php'))
         ..headers['Accept'] = 'application/json'
         ..headers['Authorization'] = 'Bearer $_token'
-        ..fields['nome'] = nome
+        ..fields.addAll(campos)
         ..files.add(
           http.MultipartFile.fromBytes(
             'foto',
-            bytes,
-            filename: nomeArquivo,
+            foto,
+            filename: arquivo,
             contentType: MediaType('image', extensao),
           ),
         );
       return http.Response.fromStream(await _client.send(pedido));
     });
-  }
-
-  Future<Map<String, dynamic>> removerFoto({required String nome}) {
-    return _post('conta.php', {'nome': nome, 'remover_foto': '1'});
   }
 }

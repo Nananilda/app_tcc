@@ -2,13 +2,18 @@ import 'sensor.dart';
 
 int _int(Object? v) => int.tryParse('${v ?? 0}') ?? 0;
 
-/// Valor atual de um sensor, como o painel o recebe (`resumo.atuais`).
+/// Valor atual de um sensor (`resumo.atuais` do painel e `atuais` das séries):
+/// a última leitura recebida, com a comunicação e a condição ambiental.
 class ValorAtual {
   final int sensorId;
   final String nome;
   final TipoSensor tipo;
   final int estoqueId;
   final String estoqueNome;
+  final String? localizacao;
+
+  /// Situação cadastral do sensor (`ativo`/`inativo`).
+  final String status;
   final double? valor;
   final DateTime? lidoEm;
 
@@ -20,6 +25,8 @@ class ValorAtual {
 
   /// `sensor`, `manual`, `demonstracao` ou `nao_informada`.
   final String origem;
+  final LimitesDoSensor limites;
+  final int intervaloComunicacao;
 
   const ValorAtual({
     required this.sensorId,
@@ -27,21 +34,28 @@ class ValorAtual {
     required this.tipo,
     required this.estoqueId,
     required this.estoqueNome,
+    this.localizacao,
+    this.status = 'ativo',
     this.valor,
     this.lidoEm,
     this.comunicacao = 'sem_comunicacao',
     this.situacao,
     this.origem = 'nao_informada',
+    this.limites = const LimitesDoSensor(),
+    this.intervaloComunicacao = 300,
   });
 
   bool get online => comunicacao == 'online';
+  bool get inativo => comunicacao == 'inativo' || status == 'inativo';
 
   factory ValorAtual.fromJson(Map<String, dynamic> json) => ValorAtual(
-    sensorId: _int(json['id']),
-    nome: '${json['nome'] ?? ''}',
-    tipo: TipoSensor.porChave('${json['tipo']}'),
+    sensorId: _int(json['id'] ?? json['sensor_id']),
+    nome: '${json['nome'] ?? json['sensor_nome'] ?? ''}',
+    tipo: TipoSensor.porChave('${json['tipo'] ?? json['sensor_tipo']}'),
     estoqueId: _int(json['estoque_id']),
     estoqueNome: '${json['estoque_nome'] ?? ''}',
+    localizacao: json['localizacao'] as String?,
+    status: '${json['status'] ?? 'ativo'}',
     valor: json['ultimo_valor'] == null
         ? null
         : double.tryParse('${json['ultimo_valor']}'),
@@ -49,6 +63,8 @@ class ValorAtual {
     comunicacao: '${json['comunicacao'] ?? 'sem_comunicacao'}',
     situacao: json['situacao_ambiental'] as String?,
     origem: '${json['ultima_origem'] ?? 'nao_informada'}',
+    limites: LimitesDoSensor.fromJson(json),
+    intervaloComunicacao: _int(json['intervalo_comunicacao'] ?? 300),
   );
 }
 
@@ -100,8 +116,8 @@ class ResumoPainel {
   /// comunicação, contada à parte da irregularidade ambiental).
   final int estoquesComunicacao;
 
-  /// Texto pronto, no formato "dd/MM/aaaa HH:mm", ou "—" se nunca houve leitura.
-  final String ultimaAtualizacao;
+  /// Horário da última leitura recebida (nulo se nunca houve leitura).
+  final DateTime? ultimaLeitura;
 
   final List<ValorAtual> atuais;
   final List<AlertaResumo> alertasRecentes;
@@ -114,20 +130,12 @@ class ResumoPainel {
     required this.alertasPendentes,
     this.estoquesIrregulares = 0,
     this.estoquesComunicacao = 0,
-    required this.ultimaAtualizacao,
+    this.ultimaLeitura,
     this.atuais = const [],
     this.alertasRecentes = const [],
   });
 
   factory ResumoPainel.fromJson(Map<String, dynamic> json) {
-    final bruto = json['ultima_atualizacao'];
-    final data = DateTime.tryParse('${bruto ?? ''}');
-    String doisDigitos(int n) => n.toString().padLeft(2, '0');
-    final texto = data != null
-        ? '${doisDigitos(data.day)}/${doisDigitos(data.month)}/${data.year} '
-              '${doisDigitos(data.hour)}:${doisDigitos(data.minute)}'
-        : (bruto is String && bruto.isNotEmpty ? bruto : '—');
-
     return ResumoPainel(
       estoquesTotal: _int(json['estoques_total']),
       sensoresOnline: _int(json['sensores_online']),
@@ -136,7 +144,7 @@ class ResumoPainel {
       alertasPendentes: _int(json['alertas_pendentes']),
       estoquesIrregulares: _int(json['estoques_irregulares']),
       estoquesComunicacao: _int(json['estoques_comunicacao']),
-      ultimaAtualizacao: texto,
+      ultimaLeitura: DateTime.tryParse('${json['ultima_atualizacao'] ?? ''}'),
       atuais: [
         for (final e in (json['atuais'] as List? ?? []))
           ValorAtual.fromJson(Map<String, dynamic>.from(e as Map)),

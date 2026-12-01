@@ -1,211 +1,328 @@
 import 'package:app_tcc/models/alerta.dart';
+import 'package:app_tcc/models/estoque.dart';
 import 'package:app_tcc/models/leitura.dart';
 import 'package:app_tcc/models/painel.dart';
 import 'package:app_tcc/models/sensor.dart';
 import 'package:app_tcc/models/usuario.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-// Os mapas abaixo reproduzem o JSON devolvido pelas APIs PHP (tcc/api/*.php),
-// inclusive o detalhe de o MySQL entregar números como texto ("7", "21.50").
+/// Leitura do JSON da API (formato real do sistema web): números como texto,
+/// campos ausentes e valores desconhecidos não podem derrubar o app.
 void main() {
-  group('Sensor', () {
-    test('lê o JSON da API', () {
-      final sensor = Sensor.fromJson({
-        'id': '7',
-        'nome': 'Sensor Galpão A',
-        'tipo': 'qualidade_ar',
-        'localizacao': 'Galpão A',
-        'status': 'inativo',
-        'criado_em': '2026-10-01 08:30:00',
-      });
-
-      expect(sensor.id, 7);
-      expect(sensor.nome, 'Sensor Galpão A');
-      expect(sensor.tipo, TipoSensor.qualidadeAr);
-      expect(sensor.tipo.unidade, 'AQI');
-      expect(sensor.localizacao, 'Galpão A');
-      expect(sensor.status, StatusSensor.inativo);
-      expect(sensor.criadoEm, DateTime(2026, 10, 1, 8, 30));
+  group('TipoSensor', () {
+    test('são os quatro tipos do sistema web, com unidades', () {
+      expect(TipoSensor.values.map((t) => t.chave), [
+        'temperatura',
+        'umidade',
+        'qualidade_ar',
+        'uv',
+      ]);
+      expect(TipoSensor.qualidadeAr.rotuloComUnidade, 'Qualidade do ar (AQI)');
+      expect(TipoSensor.uv.unidade, 'índice');
     });
 
-    test(
-      'localização ausente continua nula e tipo desconhecido vira temperatura',
-      () {
-        final sensor = Sensor.fromJson({
-          'id': 1,
-          'nome': 'X',
-          'tipo': 'radiacao',
-          'localizacao': null,
-          'status': 'ativo',
-        });
+    test('tipo desconhecido ou removido (pressão, ruído) vira temperatura', () {
+      expect(TipoSensor.porChave('pressao'), TipoSensor.temperatura);
+      expect(TipoSensor.porChave('ruido'), TipoSensor.temperatura);
+      expect(TipoSensor.porChave(null), TipoSensor.temperatura);
+    });
+  });
 
-        expect(sensor.localizacao, isNull);
-        expect(sensor.tipo, TipoSensor.temperatura);
-      },
+  group('formatação', () {
+    test('números e unidades no padrão brasileiro', () {
+      expect(formatarNumero(6.0), '6');
+      expect(formatarNumero(18.41), '18,41');
+      expect(formatarComUnidade(6.6, '°C'), '6,6 °C');
+      expect(formatarComUnidade(74.8, '%'), '74,8%');
+      expect(formatarComUnidade(8, 'índice'), 'índice 8');
+      expect(formatarComUnidade(40, 'AQI'), '40 AQI');
+    });
+
+    test('rótulos de comunicação, origem e situação', () {
+      expect(rotuloComunicacao('online'), 'Online');
+      expect(rotuloComunicacao('sem_comunicacao'), 'Sem comunicação');
+      expect(rotuloOrigem('demonstracao'), 'Demonstração');
+      expect(rotuloOrigem(null), 'Origem não informada');
+      expect(rotuloSituacao('atencao'), 'Atenção');
+    });
+  });
+
+  group('LimitesDoSensor', () {
+    const limites = LimitesDoSensor(
+      criticoMin: -2,
+      atencaoMin: 1,
+      atencaoMax: 6,
+      criticoMax: 8,
     );
 
-    test(
-      'todo tipo tem rótulo com unidade e chave única (espelha o ENUM do banco)',
-      () {
-        final chaves = TipoSensor.values.map((t) => t.chave).toSet();
-        expect(chaves.length, TipoSensor.values.length);
-        expect(chaves, {
-          'temperatura',
-          'ruido',
-          'qualidade_ar',
-          'umidade',
-          'pressao',
-          'uv',
-        });
-        expect(TipoSensor.temperatura.rotuloComUnidade, 'Temperatura (°C)');
-      },
-    );
+    test('lê os limites da API (texto) e monta as faixas', () {
+      final l = LimitesDoSensor.fromJson({
+        'limite_atencao_min': null,
+        'limite_atencao_max': '32.00',
+        'limite_critico_min': null,
+        'limite_critico_max': '38.00',
+      });
+      expect(l.atencaoMax, 32);
+      expect(l.resumo('°C'), 'Atenção: até 32 °C · Crítico: até 38 °C');
+      expect(limites.resumo('°C'), 'Atenção: 1 a 6 °C · Crítico: -2 a 8 °C');
+      expect(const LimitesDoSensor().resumo('°C'), isNull);
+    });
+
+    test('descreve cada nível como na tabela de limites do web', () {
+      expect(
+        limites.descricaoNivel(critico: false, unidade: '°C'),
+        'abaixo de 1 °C ou acima de 6 °C',
+      );
+      expect(
+        const LimitesDoSensor().descricaoNivel(critico: true, unidade: '%'),
+        'Não configurado',
+      );
+    });
+
+    test('valida a ordem crescente', () {
+      expect(limites.validar(), isNull);
+      expect(
+        const LimitesDoSensor(atencaoMax: 10, criticoMax: 5).validar(),
+        contains('crítico superior'),
+      );
+    });
+  });
+
+  group('Sensor', () {
+    test('lê o formato de api/sensores.php', () {
+      final s = Sensor.fromJson({
+        'id': '7',
+        'nome': 'Qualidade do ar – Doca',
+        'tipo': 'qualidade_ar',
+        'localizacao': '',
+        'status': 'ativo',
+        'estoque_id': 3,
+        'estoque_nome': 'Almoxarifado Central',
+        'intervalo_comunicacao': 900,
+        'limite_atencao_max': '100.00',
+        'ultimo_valor': '40.00',
+        'ultima_leitura': '2026-11-30 19:04:44',
+        'comunicacao': 'sem_comunicacao',
+      });
+      expect(s.id, 7);
+      expect(s.tipo, TipoSensor.qualidadeAr);
+      expect(s.localizacao, isNull, reason: 'texto vazio = não informada');
+      expect(s.ultimoValor, 40);
+      expect(s.leituraDesatualizada, isTrue);
+      expect(s.limites.atencaoMax, 100);
+    });
   });
 
   group('Alerta', () {
-    test('lê o JSON da API', () {
-      final alerta = Alerta.fromJson({
-        'id': '12',
-        'sensor_tipo': 'ruido',
-        'sensor_nome': 'Sensor de Ruído',
+    test('lê o ciclo completo do atendimento', () {
+      final a = Alerta.fromJson({
+        'id': 4,
+        'sensor_id': 8,
         'severidade': 'critico',
-        'mensagem': 'Ruído acima do limite',
-        'valor': '96.50',
-        'resolvido': '0',
-        'criado_em': '2026-10-09 14:00:00',
+        'mensagem': 'Temperatura acima do limite crítico de 32 °C',
+        'valor': 34.0,
+        'limite_ultrapassado': 32.0,
+        'resolvido': true,
+        'criado_em': '2026-11-29 17:14:44',
+        'status': 'resolvido',
+        'reconhecido_em': '2026-11-29 17:38:44',
+        'resolvido_em': '2026-11-29 18:44:44',
+        'normalizado_em': null,
+        'observacoes': 'Climatização restabelecida.',
+        'automatico': true,
+        'sensor_tipo': 'temperatura',
+        'sensor_nome': 'Temperatura – Rack 1',
+        'estoque_nome': 'Sala de Servidores',
+        'reconhecido_nome': 'Marina Costa',
+        'resolvido_nome': 'Marina Costa',
       });
-
-      expect(alerta.id, 12);
-      expect(alerta.sensorTipo, TipoSensor.ruido);
-      expect(alerta.severidade, Severidade.critico);
-      expect(alerta.valor, 96.5);
-      expect(alerta.resolvido, isFalse);
-      expect(alerta.criadoEm, DateTime(2026, 10, 9, 14));
+      expect(a.severidade, Severidade.critico);
+      expect(a.status, StatusAlerta.resolvido);
+      expect(a.limiteUltrapassado, 32);
+      expect(a.reconhecidoPor, 'Marina Costa');
+      expect(a.normalizadoEm, isNull);
+      expect(a.emAberto, isFalse);
     });
 
-    test(
-      'aceita resolvido como 1, "1" ou true e severidade desconhecida vira informativo',
-      () {
-        Alerta com(Object? resolvido, String? severidade) => Alerta.fromJson({
-          'id': 1,
-          'sensor_tipo': 'uv',
-          'severidade': severidade,
-          'mensagem': 'm',
-          'resolvido': resolvido,
-          'criado_em': '2026-10-09 10:00:00',
-        });
+    test('sem `status` (servidor antigo), deriva do campo `resolvido`', () {
+      final a = Alerta.fromJson({
+        'id': 1,
+        'severidade': 'atencao',
+        'mensagem': 'x',
+        'resolvido': '0',
+        'criado_em': '2026-10-09 10:00:00',
+      });
+      expect(a.status, StatusAlerta.pendente);
+      expect(a.emAberto, isTrue);
+    });
 
-        expect(com(1, 'info').resolvido, isTrue);
-        expect(com('1', 'info').resolvido, isTrue);
-        expect(com(true, 'info').resolvido, isTrue);
-        expect(com(0, 'info').resolvido, isFalse);
-        expect(com(0, 'inexistente').severidade, Severidade.info);
-        expect(com(0, null).severidade, Severidade.info);
-      },
-    );
+    test('exclusão automática 30 dias após a resolução', () {
+      final resolvido = Alerta(
+        id: 1,
+        sensorTipo: TipoSensor.temperatura,
+        severidade: Severidade.info,
+        mensagem: 'x',
+        resolvido: true,
+        status: StatusAlerta.resolvido,
+        criadoEm: DateTime(2026, 10, 1),
+        resolvidoEm: DateTime(2026, 10, 2, 12),
+      );
+      expect(resolvido.diasParaExclusao(DateTime(2026, 10, 27, 12)), 5);
+      expect(resolvido.diasParaExclusao(DateTime(2026, 12, 1)), 0);
+      final pendente = Alerta(
+        id: 2,
+        sensorTipo: TipoSensor.temperatura,
+        severidade: Severidade.critico,
+        mensagem: 'x',
+        criadoEm: DateTime(2026, 10, 1),
+      );
+      expect(pendente.diasParaExclusao(), isNull);
+      expect(pendente.criticoPendente, isTrue);
+    });
+
+    test('página de alertas calcula o total de páginas', () {
+      const p = PaginaAlertas(alertas: [], total: 21, porPagina: 10);
+      expect(p.totalPaginas, 3);
+      expect(PaginaAlertas.vazia.totalPaginas, 1);
+    });
   });
 
-  group('LimitesSensor', () {
-    test('lê o JSON do servidor e descreve as faixas', () {
-      final umidade = LimitesSensor.fromJson({
-        'min': {'atencao': 35, 'critico': 20},
-        'max': {'atencao': 80, 'critico': 90},
+  group('Estoque', () {
+    test('três estados independentes e marca de demonstração', () {
+      final e = Estoque.fromJson({
+        'id': 1,
+        'nome': 'Câmara Fria 01',
+        'status': 'ativo',
+        'demonstracao': 1,
+        'condicao_ambiental': 'atencao',
+        'comunicacao_estado': 'parcial',
+        'comunicacao_rotulo': 'Comunicação parcial',
+        'sensores_ativos': 2,
+        'sensores_avaliados': 1,
+        'sensores_sem_comunicacao_nomes': ['Umidade – Sala 3'],
       });
-      expect(umidade.minimos[Severidade.critico], 20);
-      expect(umidade.maximos[Severidade.atencao], 80);
-      expect(
-        umidade.faixa(Severidade.atencao, TipoSensor.umidade),
-        'abaixo de 35% ou acima de 80%',
-      );
-      expect(
-        umidade.faixa(Severidade.critico, TipoSensor.umidade),
-        'abaixo de 20% ou acima de 90%',
-      );
-
-      final temperatura = LimitesSensor.fromJson({
-        'max': {'atencao': 30, 'critico': 35.5},
-      });
-      expect(
-        temperatura.faixa(Severidade.critico, TipoSensor.temperatura),
-        'acima de 35,5 °C',
-      );
+      expect(e.condicao, CondicaoAmbiental.atencao);
+      expect(e.comunicacao, EstadoComunicacao.parcial);
+      expect(e.comunicacaoTexto, 'Comunicação parcial');
+      expect(e.demonstracao, isTrue);
+      expect(e.sensoresAvaliados, 1);
+      expect(e.sensoresSemComunicacaoNomes, ['Umidade – Sala 3']);
     });
 
-    test('sem limite para a severidade mostra traço; JSON ruim é ignorado', () {
-      final semLimites = LimitesSensor.fromJson({'max': 'x', 'min': null});
-      expect(semLimites.faixa(Severidade.critico, TipoSensor.uv), '—');
-      expect(LimitesSensor.formatarLimite(8, 'índice'), 'índice 8');
-      expect(LimitesSensor.formatarLimite(1030, 'hPa'), '1.030 hPa');
+    test('valores desconhecidos não viram "Normal"', () {
+      final e = Estoque.fromJson({'id': 2, 'nome': 'X'});
+      expect(e.condicao, CondicaoAmbiental.indisponivel);
+      expect(e.comunicacao, EstadoComunicacao.semSensores);
     });
   });
 
   group('Usuario', () {
-    test('lê o JSON da API e nunca carrega senha', () {
-      final usuario = Usuario.fromJson({
-        'id': 3,
-        'nome': 'Maria Souza',
-        'login': 'maria.souza',
-        'tipo': 'usuario',
+    test('lê foto, administrador principal, tema e estoques', () {
+      final u = Usuario.fromJson({
+        'id': 1,
+        'nome': 'Administrador',
+        'login': 'admin',
+        'tipo': 'admin',
         'status': 'ativo',
-        'criado_em': '2026-10-01 09:00:00',
+        'tema': 'escuro',
+        'foto':
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGP0z25lwAaYsIoOWgkA/YwB',
+        'administrador_principal': 1,
+        'estoque_ids': ['2', 3],
       });
-
-      expect(usuario.id, 3);
-      expect(usuario.tipo, TipoUsuario.usuario);
-      expect(usuario.tipo.label, 'Funcionário');
-      expect(usuario.status, StatusConta.ativo);
-      expect(usuario.criadoEm, DateTime(2026, 10, 1, 9));
+      expect(u.ehAdmin, isTrue);
+      expect(u.tipo.label, 'Administrador');
+      expect(u.administradorPrincipal, isTrue);
+      expect(u.tema, 'escuro');
+      expect(u.foto, isNotNull);
+      expect(u.estoqueIds, [2, 3]);
+      expect(u.inicial, 'A');
     });
 
-    test('perfis e status têm rótulos em português', () {
-      expect(TipoUsuario.porChave('admin').label, 'Administrador');
-      expect(TipoUsuario.porChave('qualquer-coisa'), TipoUsuario.usuario);
-      expect(StatusConta.porChave('inativo').label, 'Inativo');
+    test('perfil comum é "Usuário", como no web', () {
+      expect(TipoUsuario.usuario.label, 'Usuário');
+      final u = Usuario.fromJson({
+        'id': 2,
+        'nome': 'ana',
+        'login': 'ana',
+        'tipo': 'usuario',
+        'status': 'inativo',
+        'foto': '',
+      });
+      expect(u.foto, isNull);
+      expect(u.ativo, isFalse);
+      expect(u.copiar(nome: 'Ana Souza').nome, 'Ana Souza');
     });
   });
 
-  group('Leituras e relatório', () {
-    test('Leitura.fromJson converte texto em número e data', () {
-      final leitura = Leitura.fromJson({
+  group('Painel e leituras', () {
+    test('resumo do painel com leituras atuais e alertas recentes', () {
+      final r = ResumoPainel.fromJson({
+        'estoques_total': 6,
+        'sensores_online': '6',
+        'sensores_ativos': 9,
+        'sensores_total': 10,
+        'alertas_pendentes': 3,
+        'estoques_irregulares': 1,
+        'estoques_comunicacao': 2,
+        'ultima_atualizacao': '2026-11-30 19:04:44',
+        'atuais': [
+          {
+            'id': 1,
+            'nome': 'Temperatura – Câmara 01',
+            'tipo': 'temperatura',
+            'estoque_id': 1,
+            'estoque_nome': 'Câmara Fria 01',
+            'ultimo_valor': 6.6,
+            'lido_em': '2026-11-30 19:04:44',
+            'comunicacao': 'online',
+            'situacao_ambiental': 'atencao',
+            'ultima_origem': 'demonstracao',
+            'limite_atencao_max': '6.00',
+          },
+        ],
+        'alertas_recentes': [
+          {
+            'id': 2,
+            'mensagem': 'x',
+            'severidade': 'atencao',
+            'status': 'pendente',
+          },
+        ],
+      });
+      expect(r.sensoresOnline, 6);
+      expect(r.ultimaLeitura, DateTime(2026, 11, 30, 19, 4, 44));
+      expect(r.atuais.single.limites.atencaoMax, 6);
+      expect(r.atuais.single.origem, 'demonstracao');
+      expect(r.alertasRecentes.single.id, 2);
+    });
+
+    test('pontos de série: média de intervalo e lacuna', () {
+      final l = Leitura.fromJson({
+        'sensor_id': 1,
         'sensor_tipo': 'temperatura',
-        'sensor_nome': 'Sensor Estufa',
-        'valor': '23.40',
-        'lido_em': '2026-10-09 12:15:00',
+        'valor': 3.2,
+        'lido_em': '2026-11-29 19:24:44',
+        'amostras': 4,
+        'lacuna_antes': true,
+        'limite_critico_max': '8.00',
       });
-
-      expect(leitura.sensorTipo, TipoSensor.temperatura);
-      expect(leitura.valor, 23.4);
-      expect(leitura.lidoEm, DateTime(2026, 10, 9, 12, 15));
+      expect(l.media, isTrue);
+      expect(l.lacunaAntes, isTrue);
+      expect(l.limites.criticoMax, 8);
     });
 
-    test('ResumoSensor.fromJson lê as estatísticas calculadas pelo banco', () {
-      final resumo = ResumoSensor.fromJson({
+    test('resumo estatístico aceita números como texto', () {
+      final r = ResumoSensor.fromJson({
         'sensor_tipo': 'umidade',
-        'total': '200',
-        'media': '55.1234',
-        'minimo': '30.00',
-        'maximo': '81.50',
+        'total': '998',
+        'media': '58.91',
+        'minimo': 42.5,
+        'maximo': '79.6',
       });
-
-      expect(resumo.tipo, TipoSensor.umidade);
-      expect(resumo.total, 200);
-      expect(resumo.media, closeTo(55.1234, 1e-9));
-      expect(resumo.minimo, 30);
-      expect(resumo.maximo, 81.5);
-    });
-
-    test('ResumoPainel.fromJson lê os três números do painel', () {
-      final painel = ResumoPainel.fromJson({
-        'sensores_ativos': 6,
-        'sensores_total': '7',
-        'alertas_pendentes': 5,
-        'ultima_atualizacao': '09/10/2026 14:30',
-      });
-
-      expect(painel.sensoresAtivos, 6);
-      expect(painel.sensoresTotal, 7);
-      expect(painel.alertasPendentes, 5);
-      expect(painel.ultimaAtualizacao, '09/10/2026 14:30');
+      expect(r.tipo, TipoSensor.umidade);
+      expect(r.total, 998);
+      expect(r.foraLimites, 0);
     });
   });
 }

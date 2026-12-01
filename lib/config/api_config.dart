@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Endereço da API PHP do ÁKRON (pasta `api/` do projeto web `tcc`).
+/// Endereço da API PHP do ÁKRON (pasta `akron/api/` do projeto web).
 ///
 /// Atenção: este é o endereço do servidor web (Apache/PHP), NÃO do MySQL. O app
 /// nunca fala direto com o banco — quem consulta o MySQL é o PHP, e o app usa
@@ -9,18 +9,30 @@ import 'package:shared_preferences/shared_preferences.dart';
 ///
 /// Como o endereço é definido (do mais forte para o mais fraco):
 ///   1. o que o usuário salvou em "Servidor" na tela de login (fica gravado no
-///      aparelho) — útil no laboratório, onde o IP do servidor muda a cada aula;
-///   2. a opção de compilação `--dart-define=API_BASE_URL=http://IP/tcc/api`;
-///   3. o padrão da plataforma abaixo.
+///      aparelho) — útil para alternar entre o sistema publicado e o local;
+///   2. a opção de compilação `--dart-define=API_BASE_URL=http://IP/public_html/akron/api`;
+///   3. o padrão: o sistema publicado na hospedagem ([enderecoPublicado]).
 ///
 /// Exemplos de endereço:
-///   - emulador Android → PC:      http://10.0.2.2/tcc/api
-///   - celular/desktop/web na rede: http://192.168.0.10/tcc/api
-///   - `php -S` na porta 8000:      http://localhost:8000/api
+///   - sistema publicado:              https://athenas.dev.br/akron/api
+///   - XAMPP no mesmo computador:      http://localhost/public_html/akron/api
+///   - emulador Android → XAMPP do PC: http://10.0.2.2/public_html/akron/api
+///   - celular na mesma rede Wi-Fi:    http://192.168.0.10/public_html/akron/api
+///   - `php -S 0.0.0.0:8000` na pasta akron: http://IP-DO-PC:8000/api
 class ApiConfig {
   ApiConfig._();
 
   static const String _chavePrefs = 'akron_api_base_url';
+
+  /// Sistema publicado na hospedagem (o mesmo endereço usado pelo ESP32).
+  static const String enderecoPublicado = 'https://athenas.dev.br/akron/api';
+
+  /// Sistema rodando no XAMPP deste computador (pasta public_html em htdocs).
+  static const String enderecoLocal = 'http://localhost/public_html/akron/api';
+
+  /// Emulador Android acessando o XAMPP do computador (10.0.2.2 = o PC).
+  static const String enderecoEmulador =
+      'http://10.0.2.2/public_html/akron/api';
 
   /// Valor passado em `--dart-define=API_BASE_URL=...` (vazio se não houver).
   static const String _definidoNaCompilacao = String.fromEnvironment(
@@ -35,16 +47,12 @@ class ApiConfig {
   /// Endereço atual da API, sem barra no final.
   static String get baseUrl => _baseUrl;
 
-  /// Padrão quando nada foi configurado.
+  /// Padrão quando nada foi configurado: o sistema publicado.
   static String _padrao() {
     if (_definidoNaCompilacao.isNotEmpty) {
       return normalizar(_definidoNaCompilacao);
     }
-    // No emulador do Android, "localhost" é o próprio emulador; o PC é 10.0.2.2.
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-      return 'http://10.0.2.2/tcc/api';
-    }
-    return 'http://localhost/tcc/api';
+    return enderecoPublicado;
   }
 
   /// Endereço padrão (ignorando o que o usuário salvou).

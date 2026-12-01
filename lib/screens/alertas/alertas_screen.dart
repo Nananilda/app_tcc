@@ -1,635 +1,470 @@
-import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/alerta.dart';
+import '../../models/estoque.dart';
+import '../../models/filtros.dart';
+import '../../navegacao/modulos.dart';
+import '../../navegacao/navegacao.dart';
 import '../../state/app_state.dart';
 import '../../theme/cores.dart';
+import '../../widgets/cabecalho_pagina.dart';
 import '../../widgets/campo_selecao.dart';
+import '../../widgets/campos.dart';
+import '../../widgets/cartao_alerta.dart';
+import '../../widgets/compartilhar_arquivo.dart';
 import '../../widgets/feedback_box.dart';
-import '../../widgets/nav_rodape.dart';
 import '../../widgets/section_card.dart';
-import '../../widgets/status_badge.dart';
 import '../../widgets/tela_padrao.dart';
 import '../../widgets/titulos.dart';
 
-/// Tela de alertas — equivale a app/views/graficos/alerta.php.
-///
-/// Mostra, por severidade, quantos alertas estão pendentes (cartões + gráfico
-/// de barras) e o histórico recente. Administradores podem adicionar alertas
-/// (botão "Adicionar alerta") e marcar alertas como resolvidos.
+/// Alertas — equivale a app/views/graficos/alerta.php: filtros combinados,
+/// contagem de alertas ativos por gravidade, exportação completa em CSV/PDF e
+/// o histórico em cartões, com reconhecimento e resolução (administrador).
 class AlertasScreen extends StatefulWidget {
-  const AlertasScreen({super.key});
+  const AlertasScreen({super.key, this.estoqueId, this.sensorId});
+
+  final int? estoqueId;
+  final int? sensorId;
 
   @override
   State<AlertasScreen> createState() => _AlertasScreenState();
 }
 
 class _AlertasScreenState extends State<AlertasScreen> {
-  ResultadoOperacao? _feedback;
-  bool _carregando = true;
+  // Filtros em edição.
+  int? _estoqueId;
+  int? _sensorId;
+  Severidade? _severidade;
+  StatusAlerta? _status;
+  DateTime? _dataInicial;
+  DateTime? _dataFinal;
+  int _porPagina = 10;
 
-  // Filtros aplicados no SERVIDOR (valem para todas as páginas).
-  // 0 / '' = sem filtro.
-  int _estoqueId = 0;
-  String _severidade = '';
-  String _status = '';
+  // Consulta em vigor.
+  FiltroAlertas _filtro = const FiltroAlertas();
+  int _pagina = 1;
+  int _porPaginaAplicado = 10;
+
+  PaginaAlertas _dados = PaginaAlertas.vazia;
+  bool _carregando = true;
+  bool _exportando = false;
+  String? _mensagem;
+  List<String> _erros = [];
 
   @override
   void initState() {
     super.initState();
-    context.read<AppState>().carregarEstoques();
+    _estoqueId = widget.estoqueId;
+    _sensorId = widget.sensorId;
+    _filtro = FiltroAlertas(estoqueId: _estoqueId, sensorId: _sensorId);
+    final app = context.read<AppState>();
+    _mensagem = app.consumirMensagem();
+    app.carregarEstoques();
+    app.carregarSensores();
     _carregar();
   }
 
-  Future<void> _carregar({bool acrescentar = false}) async {
+  Future<void> _carregar() async {
     setState(() => _carregando = true);
-    final resultado = await context.read<AppState>().carregarAlertas(
-      acrescentar: acrescentar,
-      estoqueId: _estoqueId == 0 ? null : _estoqueId,
-      severidade: _severidade,
-      status: _status,
+    final r = await context.read<AppState>().consultarAlertas(
+      filtro: _filtro,
+      pagina: _pagina,
+      porPagina: _porPaginaAplicado,
     );
     if (!mounted) return;
     setState(() {
       _carregando = false;
-      _feedback = resultado;
+      if (r.ok) {
+        _dados = r.dados!;
+        _erros = [];
+      } else {
+        _erros = [r.erro!];
+      }
     });
   }
 
-  /// Depois de reconhecer/resolver, recarrega respeitando os filtros atuais.
-  Future<void> _agir(Future<ResultadoOperacao> Function(AppState) acao) async {
-    final app = context.read<AppState>();
-    final resultado = await acao(app);
-    if (!mounted) return;
-    setState(() => _feedback = resultado);
-    if (!resultado.temErro) await _carregar();
+  void _filtrar() {
+    if (_dataInicial != null &&
+        _dataFinal != null &&
+        _dataInicial!.isAfter(_dataFinal!)) {
+      setState(() => _erros = ['A data final deve ser posterior à inicial.']);
+      return;
+    }
+    _filtro = FiltroAlertas(
+      estoqueId: _estoqueId,
+      sensorId: _sensorId,
+      severidade: _severidade,
+      status: _status,
+      dataInicial: _dataInicial,
+      dataFinal: _dataFinal,
+    );
+    _pagina = 1;
+    _porPaginaAplicado = _porPagina;
+    _mensagem = null;
+    _carregar();
   }
 
-  Future<void> _reconhecer(int id) => _agir((app) => app.reconhecerAlerta(id));
+  void _limpar() {
+    setState(() {
+      _estoqueId = null;
+      _sensorId = null;
+      _severidade = null;
+      _status = null;
+      _dataInicial = null;
+      _dataFinal = null;
+      _porPagina = 10;
+    });
+    _filtrar();
+  }
 
-  Future<void> _resolver(Alerta alerta) async {
-    final observacoes = await showDialog<String>(
-      context: context,
-      builder: (_) => _DialogoResolver(alerta: alerta),
-    );
-    if (observacoes == null || !mounted) return; // cancelou
-    await _agir(
-      (app) => app.resolverAlerta(alerta.id, observacoes: observacoes),
-    );
+  void _irPara(int pagina) {
+    _pagina = pagina;
+    _carregar();
+  }
+
+  Future<void> _acao(Future<ResultadoOperacao> Function() acao) async {
+    final r = await acao();
+    if (!mounted) return;
+    setState(() {
+      _mensagem = r.temErro ? null : r.mensagem;
+      _erros = r.erros;
+    });
+    await _carregar();
+  }
+
+  Future<void> _exportar(String formato) async {
+    setState(() {
+      _exportando = true;
+      _erros = [];
+    });
+    final r = await context.read<AppState>().exportarAlertas(formato, _filtro);
+    if (!mounted) return;
+    String? erro = r.erro;
+    if (r.ok) {
+      erro = await compartilharArquivo(
+        r.dados!,
+        nome: 'akron-alertas',
+        formato: formato,
+      );
+    }
+    if (!mounted) return;
+    setState(() {
+      _exportando = false;
+      if (erro != null) _erros = [erro];
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppState>();
-    final alertas = app.alertas;
-    final contagem = app.contarAlertasPorSeveridade();
-    final estoques = app.estoques;
+    final c = context.cores;
+    final sensores = app.sensores
+        .where((s) => _estoqueId == null || s.estoqueId == _estoqueId)
+        .toList();
+    final total = _dados.total;
+    final totalPaginas = _dados.totalPaginas;
+    final de = total == 0 ? 0 : (_pagina - 1) * _porPaginaAplicado + 1;
+    final ate = (_pagina * _porPaginaAplicado).clamp(0, total);
+    final criticos = _dados.contagem[Severidade.critico] ?? 0;
 
     return TelaPadrao(
-      secao: 'Alertas',
+      modulo: ModuloAkron.alertas,
       aoAtualizar: _carregar,
       children: [
-        // Título + botão "Adicionar alerta" (só administradores)
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 12,
-          children: [
-            const TituloPagina('Alertas dos Sensores'),
+        CabecalhoPagina(
+          titulo: 'Alertas',
+          subtitulo:
+              'Acompanhe irregularidades, reconheça ocorrências e registre o atendimento. '
+              'Alertas resolvidos são excluídos automaticamente $diasParaExclusaoDeAlertas dias após a resolução.',
+          modulo: ModuloAkron.alertas,
+          acoes: [
+            const BotaoVoltar(padrao: '/painel'),
             if (app.ehAdmin)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 18),
-                child: ElevatedButton.icon(
-                  onPressed: () => context.go('/alertas/novo'),
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('Adicionar alerta'),
-                ),
+              ElevatedButton(
+                onPressed: () async {
+                  final msg = await abrir(context, '/alertas/novo');
+                  if (msg != null && mounted) {
+                    setState(() => _mensagem = msg);
+                    _carregar();
+                  }
+                },
+                child: const Text('Adicionar alerta'),
               ),
           ],
         ),
-        AreaFeedback(resultado: _feedback),
-        if (_carregando) ...[
-          const LinearProgressIndicator(minHeight: 2),
-          const SizedBox(height: 16),
-        ],
-
-        // Filtros (consulta no servidor)
-        Wrap(
-          spacing: 16,
-          runSpacing: 14,
-          children: [
-            SizedBox(
-              width: 230,
-              child: CampoSelecao<int>(
-                rotulo: 'Estoque',
-                valor: _estoqueId,
-                itens: [
-                  const DropdownMenuItem(value: 0, child: Text('Todos')),
-                  for (final e in estoques)
-                    DropdownMenuItem(value: e.id, child: Text(e.nome)),
-                ],
-                onChanged: (v) {
-                  setState(() => _estoqueId = v ?? 0);
-                  _carregar();
-                },
-              ),
-            ),
-            SizedBox(
-              width: 190,
-              child: CampoSelecao<String>(
-                rotulo: 'Severidade',
-                valor: _severidade,
-                itens: [
-                  const DropdownMenuItem(value: '', child: Text('Todas')),
-                  for (final sev in Severidade.values)
-                    DropdownMenuItem(value: sev.chave, child: Text(sev.label)),
-                ],
-                onChanged: (v) {
-                  setState(() => _severidade = v ?? '');
-                  _carregar();
-                },
-              ),
-            ),
-            SizedBox(
-              width: 190,
-              child: CampoSelecao<String>(
-                rotulo: 'Situação',
-                valor: _status,
-                itens: [
-                  const DropdownMenuItem(value: '', child: Text('Todas')),
-                  for (final st in StatusAlerta.values)
-                    DropdownMenuItem(value: st.chave, child: Text(st.label)),
-                ],
-                onChanged: (v) {
-                  setState(() => _status = v ?? '');
-                  _carregar();
-                },
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 20),
-
-        // Cartões de resumo por severidade (alertas em aberto: pendentes + reconhecidos)
-        _CartoesSeveridade(contagem: contagem),
-        const SizedBox(height: 20),
-
-        // Gráfico de barras: pendentes por severidade
-        SectionCard(
-          child: SizedBox(
-            height: 240,
-            child: Column(
-              children: [
-                Text(
-                  'Alertas em aberto por severidade',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: context.cores.graficoTexto,
-                  ),
+        FeedbackBox.sucesso(_mensagem),
+        FeedbackBox.erros(_erros),
+        CartaoFiltros(
+          campos: [
+            CampoSelecao<int>(
+              rotulo: 'Estoque',
+              valor: _estoqueId ?? 0,
+              itens: [
+                const DropdownMenuItem(
+                  value: 0,
+                  child: Text('Todos autorizados'),
                 ),
-                const SizedBox(height: 12),
-                Expanded(child: _GraficoSeveridade(contagem: contagem)),
+                for (final Estoque e in app.estoques)
+                  DropdownMenuItem(value: e.id, child: Text(e.nome)),
               ],
+              onChanged: (v) => setState(() {
+                _estoqueId = (v == null || v == 0) ? null : v;
+                _sensorId = null;
+              }),
+            ),
+            CampoSelecao<int>(
+              rotulo: 'Sensor',
+              valor: sensores.any((s) => s.id == _sensorId) ? _sensorId : 0,
+              itens: [
+                const DropdownMenuItem(
+                  value: 0,
+                  child: Text('Todas as opções'),
+                ),
+                for (final s in sensores)
+                  DropdownMenuItem(value: s.id, child: Text(s.nome)),
+              ],
+              onChanged: (v) =>
+                  setState(() => _sensorId = (v == null || v == 0) ? null : v),
+            ),
+            CampoSelecao<Severidade?>(
+              rotulo: 'Gravidade',
+              valor: _severidade,
+              itens: [
+                const DropdownMenuItem(
+                  value: null,
+                  child: Text('Todas as opções'),
+                ),
+                for (final s in Severidade.values)
+                  DropdownMenuItem(value: s, child: Text(s.label)),
+              ],
+              onChanged: (v) => setState(() => _severidade = v),
+            ),
+            CampoSelecao<StatusAlerta?>(
+              rotulo: 'Status',
+              valor: _status,
+              itens: [
+                const DropdownMenuItem(
+                  value: null,
+                  child: Text('Todas as opções'),
+                ),
+                for (final s in StatusAlerta.values)
+                  DropdownMenuItem(value: s, child: Text(s.label)),
+              ],
+              onChanged: (v) => setState(() => _status = v),
+            ),
+            CampoData(
+              rotulo: 'Data inicial',
+              valor: _dataInicial,
+              aoMudar: (d) => setState(() => _dataInicial = d),
+            ),
+            CampoData(
+              rotulo: 'Data final',
+              valor: _dataFinal,
+              aoMudar: (d) => setState(() => _dataFinal = d),
+            ),
+            CampoSelecao<int>(
+              rotulo: 'Registros por página',
+              valor: _porPagina,
+              itens: [
+                for (final n in const [10, 25, 50, 100])
+                  DropdownMenuItem(value: n, child: Text('$n')),
+              ],
+              onChanged: (v) => setState(() => _porPagina = v ?? 10),
+            ),
+          ],
+          acoes: [
+            ElevatedButton(onPressed: _filtrar, child: const Text('Filtrar')),
+            OutlinedButton(onPressed: _limpar, child: const Text('Limpar')),
+          ],
+        ),
+        if (criticos > 0)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 16),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: c.erroFundo,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: c.erroBorda),
+            ),
+            child: Text.rich(
+              TextSpan(
+                style: TextStyle(color: c.erro, fontSize: 13.5),
+                children: [
+                  TextSpan(
+                    text: '$criticos alerta(s) crítico(s) ativo(s)',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  const TextSpan(
+                    text:
+                        ' nos filtros selecionados. Os críticos pendentes aparecem primeiro na lista.',
+                  ),
+                ],
+              ),
             ),
           ),
+        _ContagemPorGravidade(contagem: _dados.contagem),
+        const SizedBox(height: 16),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            OutlinedButton(
+              onPressed: _exportando ? null : () => _exportar('csv'),
+              child: const Text('Baixar alertas em CSV'),
+            ),
+            OutlinedButton(
+              onPressed: _exportando ? null : () => _exportar('pdf'),
+              child: const Text('Baixar alertas em PDF'),
+            ),
+          ],
         ),
-
-        // Histórico
+        const SizedBox(height: 18),
         SectionCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              TituloCartao('Histórico (${app.totalAlertas})'),
-              if (alertas.isEmpty)
-                const TextoVazio('Nenhum alerta registrado.')
-              else
-                for (var i = 0; i < alertas.length; i++)
-                  _ItemAlerta(
-                    alerta: alertas[i],
-                    ultimo: i == alertas.length - 1,
-                    podeReconhecer:
-                        app.ehAdmin &&
-                        alertas[i].status == StatusAlerta.pendente,
-                    podeResolver:
-                        app.ehAdmin &&
-                        alertas[i].status != StatusAlerta.resolvido,
-                    aoReconhecer: () => _reconhecer(alertas[i].id),
-                    aoResolver: () => _resolver(alertas[i]),
-                  ),
-              if (app.temMaisAlertas)
-                Padding(
-                  padding: const EdgeInsets.only(top: 14),
-                  child: OutlinedButton(
-                    onPressed: _carregando
-                        ? null
-                        : () => _carregar(acrescentar: true),
-                    child: const Text('Carregar mais alertas'),
-                  ),
+              const TituloCartao('Histórico de alertas', espacoAbaixo: 6),
+              Text(
+                '$total registro(s). Reconhecimento, normalização e resolução são momentos diferentes do atendimento.',
+                style: TextStyle(color: c.texto, fontSize: 14),
+              ),
+              const SizedBox(height: 16),
+              if (_carregando)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 14),
+                  child: LinearProgressIndicator(minHeight: 2),
                 ),
+              if (_dados.alertas.isEmpty && !_carregando)
+                const TextoVazio(
+                  'Nenhum alerta encontrado para os filtros selecionados.',
+                ),
+              for (final a in _dados.alertas)
+                CartaoAlerta(
+                  key: ValueKey('alerta-${a.id}-${a.status.chave}'),
+                  alerta: a,
+                  aoReconhecer: app.ehAdmin
+                      ? () => _acao(
+                          () => context.read<AppState>().reconhecerAlerta(a.id),
+                        )
+                      : null,
+                  aoResolver: app.ehAdmin
+                      ? (obs) => _acao(
+                          () => context.read<AppState>().resolverAlerta(
+                            a.id,
+                            observacoes: obs,
+                          ),
+                        )
+                      : null,
+                ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (_pagina > 1) ...[
+                    OutlinedButton(
+                      onPressed: () => _irPara(1),
+                      child: const Text('«', semanticsLabel: 'Primeira página'),
+                    ),
+                    OutlinedButton(
+                      onPressed: () => _irPara(_pagina - 1),
+                      child: const Text('Anterior'),
+                    ),
+                  ],
+                  Text(
+                    'Mostrando $de–$ate de $total · página $_pagina de $totalPaginas',
+                    style: TextStyle(color: c.textoSuave, fontSize: 13),
+                  ),
+                  if (_pagina < totalPaginas) ...[
+                    OutlinedButton(
+                      onPressed: () => _irPara(_pagina + 1),
+                      child: const Text('Próxima'),
+                    ),
+                    OutlinedButton(
+                      onPressed: () => _irPara(totalPaginas),
+                      child: const Text('»', semanticsLabel: 'Última página'),
+                    ),
+                  ],
+                ],
+              ),
             ],
           ),
-        ),
-
-        NavRodape(
-          links: [
-            NavRodapeLink(
-              '← Gráficos de sensores',
-              () => context.go('/graficos'),
-            ),
-            NavRodapeLink('← Voltar ao painel', () => context.go('/painel')),
-          ],
         ),
       ],
     );
   }
 }
 
-/// Três cartões (Críticos / Atenção / Informativos) com a contagem de pendentes.
-class _CartoesSeveridade extends StatelessWidget {
-  const _CartoesSeveridade({required this.contagem});
+/// Os três quadros "N Crítico · ativos", "Atenção · ativos", "Informativo · ativos".
+class _ContagemPorGravidade extends StatelessWidget {
+  const _ContagemPorGravidade({required this.contagem});
 
   final Map<Severidade, int> contagem;
 
   @override
   Widget build(BuildContext context) {
     final c = context.cores;
-    final cartoes = [
-      _CartaoSeveridade(
-        valor: contagem[Severidade.critico] ?? 0,
-        rotulo: 'Críticos',
-        fundo: c.erroFundo,
-        destaque: c.erro,
-      ),
-      _CartaoSeveridade(
-        valor: contagem[Severidade.atencao] ?? 0,
-        rotulo: 'Atenção',
-        fundo: c.alertaFundo,
-        destaque: c.alerta,
-      ),
-      _CartaoSeveridade(
-        valor: contagem[Severidade.info] ?? 0,
-        rotulo: 'Informativos',
-        fundo: c.infoFundo,
-        destaque: c.primaria,
-      ),
-    ];
+    Widget quadro(Severidade s) {
+      final (cor, fundo) = switch (s) {
+        Severidade.critico => (c.erro, c.erroFundo),
+        Severidade.atencao => (c.alerta, c.alertaFundo),
+        Severidade.info => (c.primaria, c.infoFundo),
+      };
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        decoration: BoxDecoration(
+          color: fundo,
+          borderRadius: BorderRadius.circular(10),
+          border: Border(top: BorderSide(color: cor, width: 3)),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Text(
+              '${contagem[s] ?? 0}',
+              style: TextStyle(
+                fontFamily: 'Montserrat',
+                fontWeight: FontWeight.w700,
+                fontSize: 22,
+                color: c.texto,
+                height: 1,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                '${s.label} · ativos',
+                style: TextStyle(color: c.texto, fontSize: 14),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
     return LayoutBuilder(
-      builder: (context, restricoes) {
-        if (restricoes.maxWidth > 560) {
-          return Row(
+      builder: (context, r) {
+        if (r.maxWidth < 520) {
+          return Column(
             children: [
-              for (var i = 0; i < cartoes.length; i++) ...[
-                if (i > 0) const SizedBox(width: 14),
-                Expanded(child: cartoes[i]),
+              for (final s in Severidade.values) ...[
+                quadro(s),
+                const SizedBox(height: 10),
               ],
             ],
           );
         }
-        return Column(
+        return Row(
           children: [
-            for (final cartao in cartoes)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: cartao,
-              ),
+            for (final (i, s) in Severidade.values.indexed) ...[
+              if (i > 0) const SizedBox(width: 12),
+              Expanded(child: quadro(s)),
+            ],
           ],
         );
       },
-    );
-  }
-}
-
-class _CartaoSeveridade extends StatelessWidget {
-  const _CartaoSeveridade({
-    required this.valor,
-    required this.rotulo,
-    required this.fundo,
-    required this.destaque,
-  });
-
-  final int valor;
-  final String rotulo;
-  final Color fundo;
-  final Color destaque;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.cores;
-    // Faixa colorida no topo: o Flutter não permite cantos arredondados com
-    // bordas de cores diferentes, então a faixa é um filho recortado pelo cartão.
-    return Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: fundo,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: c.borda),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(9),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(height: 3, color: destaque),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '$valor',
-                    style: TextStyle(
-                      fontFamily: 'Montserrat',
-                      fontSize: 26,
-                      fontWeight: FontWeight.w700,
-                      color: c.texto,
-                    ),
-                  ),
-                  Text(rotulo, style: TextStyle(color: c.texto)),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Gráfico de barras da contagem de alertas pendentes por severidade.
-class _GraficoSeveridade extends StatelessWidget {
-  const _GraficoSeveridade({required this.contagem});
-
-  final Map<Severidade, int> contagem;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.cores;
-    final cores = {
-      Severidade.critico: c.graficoCritico,
-      Severidade.atencao: c.graficoAtencao,
-      Severidade.info: c.graficoInfo,
-    };
-    final maior = contagem.values.fold<int>(0, (a, b) => a > b ? a : b);
-    final estiloEixo = TextStyle(color: c.graficoTexto, fontSize: 11);
-
-    return BarChart(
-      BarChartData(
-        alignment: BarChartAlignment.spaceAround,
-        maxY: (maior + 1).toDouble(),
-        minY: 0,
-        gridData: FlGridData(
-          drawVerticalLine: false,
-          horizontalInterval: 1,
-          getDrawingHorizontalLine: (_) =>
-              FlLine(color: c.graficoGrade, strokeWidth: 1),
-        ),
-        borderData: FlBorderData(show: false),
-        barTouchData: BarTouchData(
-          touchTooltipData: BarTouchTooltipData(
-            getTooltipColor: (_) => c.fundoCardAlt,
-            getTooltipItem: (grupo, indiceGrupo, haste, indiceHaste) =>
-                BarTooltipItem(
-                  '${Severidade.values[grupo.x].label}: ${haste.toY.toInt()}',
-                  TextStyle(
-                    color: c.texto,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 12.5,
-                  ),
-                ),
-          ),
-        ),
-        titlesData: FlTitlesData(
-          topTitles: const AxisTitles(
-            sideTitles: SideTitles(showTitles: false),
-          ),
-          rightTitles: const AxisTitles(
-            sideTitles: SideTitles(showTitles: false),
-          ),
-          leftTitles: AxisTitles(
-            sideTitles: SideTitles(
-              showTitles: true,
-              reservedSize: 28,
-              interval: 1,
-              getTitlesWidget: (valor, meta) => SideTitleWidget(
-                meta: meta,
-                child: Text(valor.toInt().toString(), style: estiloEixo),
-              ),
-            ),
-          ),
-          bottomTitles: AxisTitles(
-            sideTitles: SideTitles(
-              showTitles: true,
-              reservedSize: 28,
-              getTitlesWidget: (valor, meta) {
-                final i = valor.toInt();
-                if (i < 0 || i >= Severidade.values.length) {
-                  return const SizedBox();
-                }
-                return SideTitleWidget(
-                  meta: meta,
-                  space: 8,
-                  child: Text(Severidade.values[i].label, style: estiloEixo),
-                );
-              },
-            ),
-          ),
-        ),
-        barGroups: [
-          for (var i = 0; i < Severidade.values.length; i++)
-            BarChartGroupData(
-              x: i,
-              barRods: [
-                BarChartRodData(
-                  toY: (contagem[Severidade.values[i]] ?? 0).toDouble(),
-                  color: cores[Severidade.values[i]],
-                  width: 44,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(6),
-                  ),
-                ),
-              ],
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Uma linha do histórico de alertas.
-class _ItemAlerta extends StatelessWidget {
-  const _ItemAlerta({
-    required this.alerta,
-    required this.ultimo,
-    required this.podeReconhecer,
-    required this.podeResolver,
-    required this.aoReconhecer,
-    required this.aoResolver,
-  });
-
-  final Alerta alerta;
-  final bool ultimo;
-  final bool podeReconhecer;
-  final bool podeResolver;
-  final VoidCallback aoReconhecer;
-  final VoidCallback aoResolver;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.cores;
-    final dataFmt = DateFormat('dd/MM/yyyy HH:mm');
-    final valor = alerta.valor == null
-        ? '—'
-        : NumberFormat('#,##0.00', 'pt_BR').format(alerta.valor);
-
-    final conteudo = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            StatusBadge.severidade(alerta.severidade),
-            Text(
-              alerta.sensorTipo.label,
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-            Text('— ${alerta.mensagem}'),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Text(
-          '${alerta.estoqueNome == null ? "" : "${alerta.estoqueNome} · "}'
-          '${alerta.sensorNome ?? alerta.sensorTipo.label} | Valor: $valor | '
-          '${dataFmt.format(alerta.criadoEm)} | ${alerta.status.label}',
-          style: TextStyle(color: c.textoSuave, fontSize: 12.5),
-        ),
-        if (alerta.reconhecidoPor != null)
-          Text(
-            'Reconhecido por ${alerta.reconhecidoPor}',
-            style: TextStyle(color: c.textoSuave, fontSize: 12.5),
-          ),
-        if (alerta.resolvidoPor != null)
-          Text(
-            'Resolvido por ${alerta.resolvidoPor}'
-            '${(alerta.observacoes ?? "").isEmpty ? "" : ": ${alerta.observacoes}"}',
-            style: TextStyle(color: c.textoSuave, fontSize: 12.5),
-          ),
-      ],
-    );
-
-    final botoes = [
-      if (podeReconhecer)
-        OutlinedButton(
-          onPressed: aoReconhecer,
-          child: const Text('Reconhecer'),
-        ),
-      if (podeResolver)
-        OutlinedButton(
-          onPressed: aoResolver,
-          child: const Text('Resolver'),
-        ),
-    ];
-    final botao = botoes.isEmpty
-        ? null
-        : Wrap(spacing: 8, runSpacing: 8, children: botoes);
-
-    return Opacity(
-      // Alertas já resolvidos ficam em segundo plano
-      opacity: alerta.status == StatusAlerta.resolvido ? 0.62 : 1,
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(vertical: 14),
-        decoration: BoxDecoration(
-          border: ultimo ? null : Border(bottom: BorderSide(color: c.borda)),
-        ),
-        child: LayoutBuilder(
-          builder: (context, restricoes) {
-            if (botao == null) return conteudo;
-            if (restricoes.maxWidth < 560) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [conteudo, const SizedBox(height: 10), botao],
-              );
-            }
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Expanded(child: conteudo),
-                const SizedBox(width: 16),
-                botao,
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
-
-
-/// Pede as observações (opcionais, até 5000 caracteres) ao resolver um alerta.
-/// Fecha devolvendo o texto, ou nulo se a pessoa cancelar.
-class _DialogoResolver extends StatefulWidget {
-  const _DialogoResolver({required this.alerta});
-
-  final Alerta alerta;
-
-  @override
-  State<_DialogoResolver> createState() => _DialogoResolverState();
-}
-
-class _DialogoResolverState extends State<_DialogoResolver> {
-  final _ctrl = TextEditingController();
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Resolver alerta'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(widget.alerta.mensagem),
-          const SizedBox(height: 8),
-          const Text(
-            'Seu nome e o horário ficam registrados. Resolver encerra o '
-            'atendimento, mas não altera o valor ambiental.',
-            style: TextStyle(fontSize: 12.5),
-          ),
-          const SizedBox(height: 14),
-          TextField(
-            controller: _ctrl,
-            maxLines: 3,
-            maxLength: 1500,
-            decoration: const InputDecoration(
-              labelText: 'Observações (opcional)',
-              hintText: 'Ex.: vedação ajustada; leitura estabilizada.',
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancelar'),
-        ),
-        ElevatedButton(
-          onPressed: () => Navigator.of(context).pop(_ctrl.text),
-          child: const Text('Marcar como resolvido'),
-        ),
-      ],
     );
   }
 }

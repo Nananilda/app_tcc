@@ -55,6 +55,18 @@ class CampoSelecao<T> extends StatelessWidget {
           isExpanded: true,
           isDense: true,
           items: itens,
+          // O item escolhido ocupa uma linha só (textos longos terminam em "…").
+          selectedItemBuilder: (context) => [
+            for (final item in itens)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: DefaultTextStyle.merge(
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  child: item.child,
+                ),
+              ),
+          ],
           onChanged: onChanged,
           hint: dica == null
               ? null

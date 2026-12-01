@@ -40,7 +40,19 @@ void main() {
     });
   });
 
-  test('o endereço padrão aponta para a pasta api do projeto web', () {
-    expect(ApiConfig.padrao, endsWith('/tcc/api'));
+  test('o endereço padrão é o sistema publicado (pasta akron/api)', () {
+    expect(ApiConfig.padrao, ApiConfig.enderecoPublicado);
+    expect(ApiConfig.padrao, endsWith('/akron/api'));
+  });
+
+  test('os atalhos do diálogo "Servidor" são endereços válidos', () {
+    for (final e in [
+      ApiConfig.enderecoPublicado,
+      ApiConfig.enderecoLocal,
+      ApiConfig.enderecoEmulador,
+    ]) {
+      expect(ApiConfig.urlValida(e), isTrue, reason: e);
+      expect(e, endsWith('/akron/api'));
+    }
   });
 }

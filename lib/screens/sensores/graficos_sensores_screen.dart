@@ -1,26 +1,30 @@
 import 'dart:async';
-import 'dart:math' as math;
 
-import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/estoque.dart';
 import '../../models/leitura.dart';
+import '../../models/painel.dart';
 import '../../models/sensor.dart';
+import '../../navegacao/modulos.dart';
+import '../../navegacao/navegacao.dart';
 import '../../state/app_state.dart';
 import '../../theme/cores.dart';
+import '../../widgets/cabecalho_pagina.dart';
 import '../../widgets/campo_selecao.dart';
+import '../../widgets/campos.dart';
+import '../../widgets/cartao_leitura_atual.dart';
 import '../../widgets/feedback_box.dart';
-import '../../widgets/nav_rodape.dart';
+import '../../widgets/grade.dart';
+import '../../widgets/grafico_serie.dart';
 import '../../widgets/section_card.dart';
 import '../../widgets/tela_padrao.dart';
 import '../../widgets/titulos.dart';
 
-/// Janelas de tempo oferecidas (horas → rótulo).
-const _periodos = <int, String>{
+/// Janelas sem datas (horas → rótulo), as mesmas do web.
+const janelasDeHoras = <int, String>{
   6: '6 h',
   12: '12 h',
   24: '24 h',
@@ -28,37 +32,54 @@ const _periodos = <int, String>{
   168: '7 dias',
 };
 
-/// Gráficos de sensores — equivale a graficos_sensores.php.
-///
-/// Atualiza os dados a cada 15 s, como a atualização em tempo real (AJAX) do
-/// sistema web.
+/// Monitoramento ("Gráficos de sensores") — equivale a graficos_sensores.php:
+/// leituras atuais de cada sensor e um gráfico por tipo de medição, com
+/// filtros combinados. Atualiza a cada 15 s.
 class GraficosSensoresScreen extends StatefulWidget {
-  const GraficosSensoresScreen({super.key});
+  const GraficosSensoresScreen({super.key, this.estoqueId, this.sensorId});
+
+  /// Filtros iniciais (vindos dos detalhes de um estoque ou sensor).
+  final int? estoqueId;
+  final int? sensorId;
 
   @override
   State<GraficosSensoresScreen> createState() => _GraficosSensoresScreenState();
 }
 
 class _GraficosSensoresScreenState extends State<GraficosSensoresScreen> {
-  TipoSensor _sensor = TipoSensor.temperatura;
+  // Filtros em edição (aplicados ao tocar em "Aplicar filtros").
+  int? _estoqueId;
+  int? _sensorId;
+  TipoSensor? _tipo;
+  DateTime? _dataIni;
+  DateTime? _dataFim;
   int _horas = 24;
 
-  /// Estoque filtrado (nulo = todos os que o usuário pode ver).
-  Estoque? _estoque;
-  SerieLeituras _serie = SerieLeituras.vazia;
-  String? _erro;
-  Timer? _timer;
-  DateTime? _atualizadoEm;
+  // Filtros em vigor.
+  late _Filtro _filtro;
 
-  /// Número da última consulta disparada. Respostas de consultas antigas (por
-  /// exemplo, de antes de a pessoa trocar o sensor) são descartadas.
-  int _ultimaConsulta = 0;
+  Map<TipoSensor, SerieLeituras> _series = {};
+  List<ValorAtual> _atuais = [];
+  final Set<TipoSensor> _ocultos = {};
+  final Set<TipoSensor> _recolhidos = {};
+  String? _erro;
+  bool _carregando = true;
+  Timer? _timer;
+  int _consulta = 0;
 
   @override
   void initState() {
     super.initState();
-    // A lista de estoques alimenta o filtro; a série não depende dela.
-    context.read<AppState>().carregarEstoques();
+    _estoqueId = widget.estoqueId;
+    _sensorId = widget.sensorId;
+    _filtro = _Filtro(
+      estoqueId: _estoqueId,
+      sensorId: _sensorId,
+      horas: _horas,
+    );
+    final app = context.read<AppState>();
+    app.carregarEstoques();
+    app.carregarSensores();
     _atualizar();
     _timer = Timer.periodic(const Duration(seconds: 15), (_) => _atualizar());
   }
@@ -70,452 +91,439 @@ class _GraficosSensoresScreenState extends State<GraficosSensoresScreen> {
   }
 
   Future<void> _atualizar() async {
-    final consulta = ++_ultimaConsulta;
-    final resposta = await context.read<AppState>().carregarLeituras(
-      _sensor,
-      _horas,
-      estoqueId: _estoque?.id,
-    );
-    if (!mounted || consulta != _ultimaConsulta) {
-      return; // já existe uma consulta mais nova
+    final minha = ++_consulta;
+    final app = context.read<AppState>();
+    final f = _filtro;
+    final tipos = f.tipo == null ? TipoSensor.values : [f.tipo!];
+
+    final respostas = await Future.wait([
+      for (final t in tipos)
+        app.carregarLeituras(
+          t,
+          horas: f.horas,
+          estoqueId: f.estoqueId,
+          sensorId: f.sensorId,
+          dataIni: f.dataIni,
+          dataFim: f.dataFim,
+        ),
+    ]);
+    final resumo = await app.carregarResumo(estoqueId: f.estoqueId);
+    if (!mounted || minha != _consulta) return; // há consulta mais nova
+
+    final series = <TipoSensor, SerieLeituras>{};
+    String? erro;
+    for (var i = 0; i < tipos.length; i++) {
+      final r = respostas[i];
+      if (r.ok) {
+        series[tipos[i]] = r.dados!;
+      } else {
+        erro ??= r.erro;
+      }
     }
     setState(() {
-      if (resposta.ok) _serie = resposta.dados!;
-      _erro = resposta.erro;
-      _atualizadoEm = DateTime.now();
+      _series = series;
+      if (resumo.ok) {
+        _atuais = resumo.dados!.atuais
+            .where((a) => f.sensorId == null || a.sensorId == f.sensorId)
+            .where((a) => f.tipo == null || a.tipo == f.tipo)
+            .toList();
+      }
+      _erro = erro ?? resumo.erro;
+      _carregando = false;
     });
   }
 
-  /// "últimas 24 h" ou "últimos 7 dias".
-  String get _rotuloJanela =>
-      _horas > 48 ? 'últimos ${_horas ~/ 24} dias' : 'últimas $_horas h';
+  void _aplicar() {
+    if (_dataIni != null && _dataFim != null && _dataIni!.isAfter(_dataFim!)) {
+      setState(() => _erro = 'A data final deve ser posterior à inicial.');
+      return;
+    }
+    setState(() {
+      _filtro = _Filtro(
+        estoqueId: _estoqueId,
+        sensorId: _sensorId,
+        tipo: _tipo,
+        dataIni: _dataIni,
+        dataFim: _dataFim,
+        horas: _horas,
+      );
+      _carregando = true;
+    });
+    _atualizar();
+  }
+
+  void _limpar() {
+    setState(() {
+      _estoqueId = null;
+      _sensorId = null;
+      _tipo = null;
+      _dataIni = null;
+      _dataFim = null;
+      _horas = 24;
+    });
+    _aplicar();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final app = context.watch<AppState>();
     final c = context.cores;
-    final estoques = context.watch<AppState>().estoques;
+    final estoques = app.estoques;
+    final sensores = app.sensores
+        .where((s) => _estoqueId == null || s.estoqueId == _estoqueId)
+        .where((s) => _tipo == null || s.tipo == _tipo)
+        .toList();
+
+    // Só os tipos com dados (ou com sensores) aparecem, como no web.
+    final tiposComDados = [
+      for (final t in TipoSensor.values)
+        if ((_series[t]?.pontos.isNotEmpty ?? false) ||
+            _atuais.any((a) => a.tipo == t))
+          t,
+    ];
+    final totalLeituras = _series.values.fold<int>(0, (s, e) => s + e.total);
 
     return TelaPadrao(
-      secao: 'Gráficos',
+      modulo: ModuloAkron.graficos,
+      tituloPagina: 'Monitoramento',
+      aoAtualizar: _atualizar,
       children: [
-        const TituloPagina('Gráficos de Sensores'),
-        Wrap(
-          spacing: 16,
-          runSpacing: 14,
-          children: [
-            SizedBox(
-              width: 260,
-              child: CampoSelecao<TipoSensor>(
-                rotulo: 'Sensor',
-                valor: _sensor,
-                itens: [
-                  for (final t in TipoSensor.values)
-                    DropdownMenuItem(value: t, child: Text(t.rotuloComUnidade)),
-                ],
-                onChanged: (v) {
-                  if (v == null) return;
-                  setState(() => _sensor = v);
-                  _atualizar();
-                },
-              ),
-            ),
-            SizedBox(
-              width: 260,
-              child: CampoSelecao<Estoque>(
-                rotulo: 'Estoque',
-                valor: _estoque,
-                dica: 'Todos os estoques',
-                itens: [
-                  for (final e in estoques)
-                    DropdownMenuItem(value: e, child: Text(e.nome)),
-                ],
-                onChanged: (v) {
-                  setState(() => _estoque = v);
-                  _atualizar();
-                },
-              ),
-            ),
-            SizedBox(
-              width: 180,
-              child: CampoSelecao<int>(
-                rotulo: 'Período',
-                valor: _horas,
-                itens: [
-                  for (final e in _periodos.entries)
-                    DropdownMenuItem(value: e.key, child: Text(e.value)),
-                ],
-                onChanged: (v) {
-                  if (v == null) return;
-                  setState(() => _horas = v);
-                  _atualizar();
-                },
-              ),
-            ),
-          ],
+        const CabecalhoPagina(
+          titulo: 'Monitoramento',
+          subtitulo:
+              'Acompanhe os valores atuais e consulte o histórico por tipo de medição.',
+          modulo: ModuloAkron.graficos,
+          extra: SeloTexto('Atualização a cada 15 s', icone: Icons.sync),
+          acoes: [BotaoVoltar(padrao: '/painel')],
         ),
-        if (_estoque != null)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton(
-              onPressed: () {
-                setState(() => _estoque = null);
-                _atualizar();
-              },
-              child: const Text('Mostrar todos os estoques'),
-            ),
-          ),
-        const Divider(),
-        Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 14,
-          runSpacing: 8,
-          children: [
-            Text(
-              '${_sensor.label} — $_rotuloJanela',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            _SeloTempoReal(atualizadoEm: _atualizadoEm),
-          ],
-        ),
-        const SizedBox(height: 16),
-        FeedbackBox.erros([?_erro]),
-        SectionCard(
-          margin: const EdgeInsets.only(bottom: 10),
-          child: SizedBox(
-            height: 340,
-            child: _serie.pontos.isEmpty
-                ? Center(
-                    child: Text(
-                      'Nenhuma leitura registrada para este sensor no período selecionado.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: c.textoSuave),
-                    ),
-                  )
-                : _GraficoLinha(
-                    serie: _serie,
-                    unidade: _sensor.unidade,
-                    horas: _horas,
-                  ),
-          ),
-        ),
-        _LegendaSensores(serie: _serie),
-        if (_serie.lacunas.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Text(
-              'Há ${_serie.lacunas.length} período(s) sem leituras. O gráfico '
-              'não liga pontos separados por uma lacuna de comunicação.',
-              style: TextStyle(color: c.textoSuave, fontSize: 12.5),
-            ),
-          ),
-        if (_serie.sensoresDesatualizados.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: FeedbackBox.aviso(
-              'Sem dados recentes: ${_nomesDosSensores(_serie, _serie.sensoresDesatualizados)}. '
-              'O último valor desses sensores está fora do prazo de comunicação.',
-            ),
-          ),
-        const SizedBox(height: 6),
-        Text(
-          'Total de leituras: ${_serie.total}',
-          style: TextStyle(color: c.textoSuave, fontSize: 13),
-        ),
-        const SizedBox(height: 18),
-        NavRodape(
-          links: [
-            NavRodapeLink('Ver alertas →', () => context.go('/alertas')),
-            NavRodapeLink('← Voltar ao painel', () => context.go('/painel')),
-          ],
-        ),
-      ],
-    );
-  }
-}
-
-/// Selo "tempo real · HH:mm" (ponto verde pulsando na versão web).
-class _SeloTempoReal extends StatelessWidget {
-  const _SeloTempoReal({required this.atualizadoEm});
-
-  final DateTime? atualizadoEm;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.cores;
-    final hora = atualizadoEm == null
-        ? ''
-        : ' · ${DateFormat('HH:mm').format(atualizadoEm!)}';
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: c.sucessoFundo,
-        borderRadius: BorderRadius.circular(100),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 7,
-            height: 7,
-            decoration: BoxDecoration(
-              color: c.sucesso,
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: c.sucesso.withValues(alpha: 0.6),
-                  blurRadius: 5,
+        CartaoFiltros(
+          campos: [
+            CampoSelecao<int>(
+              rotulo: 'Estoque',
+              valor: _estoqueId ?? 0,
+              itens: [
+                const DropdownMenuItem(
+                  value: 0,
+                  child: Text('Todos os autorizados'),
                 ),
+                for (final Estoque e in estoques)
+                  DropdownMenuItem(value: e.id, child: Text(e.nome)),
               ],
+              onChanged: (v) => setState(() {
+                _estoqueId = (v == null || v == 0) ? null : v;
+                _sensorId = null;
+              }),
             ),
-          ),
-          const SizedBox(width: 6),
-          Text(
-            'tempo real$hora',
-            style: TextStyle(
-              color: c.sucesso,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Cores das linhas: a primeira vem do tema; as demais distinguem os sensores.
-List<Color> _paleta(AkronCores c) => [
-  c.graficoLinha,
-  const Color(0xFFE08A00),
-  const Color(0xFF2E9E6B),
-  const Color(0xFF8E5BD6),
-  const Color(0xFFD64B7A),
-  const Color(0xFF3B9BC8),
-];
-
-/// Nomes (separados por vírgula) dos sensores de [ids] presentes na série.
-String _nomesDosSensores(SerieLeituras serie, List<int> ids) {
-  final nomes = <int, String>{
-    for (final p in serie.pontos)
-      if (p.sensorNome != null) p.sensorId: p.sensorNome!,
-  };
-  return ids.map((id) => nomes[id] ?? 'sensor $id').join(', ');
-}
-
-/// Divide a lista de um sensor em trechos contínuos: um ponto com
-/// `lacunaAntes` inicia outro trecho (não se liga o que a lacuna separa).
-List<List<Leitura>> _trechos(List<Leitura> pontos) {
-  final trechos = <List<Leitura>>[];
-  for (final p in pontos) {
-    if (trechos.isEmpty || p.lacunaAntes) trechos.add([]);
-    trechos.last.add(p);
-  }
-  return trechos;
-}
-
-/// Legenda: cor de cada linha e o sensor a que pertence.
-class _LegendaSensores extends StatelessWidget {
-  const _LegendaSensores({required this.serie});
-
-  final SerieLeituras serie;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.cores;
-    final cores = _paleta(c);
-    final porSensor = serie.porSensor;
-    if (porSensor.length < 2) return const SizedBox.shrink();
-    var i = 0;
-    return Wrap(
-      spacing: 16,
-      runSpacing: 6,
-      children: [
-        for (final entrada in porSensor.entries)
-          Builder(
-            builder: (_) {
-              final cor = cores[(i++) % cores.length];
-              final nome = entrada.value.first.sensorNome ?? 'Sensor ${entrada.key}';
-              final estoque = entrada.value.first.estoqueNome;
-              return Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(width: 12, height: 3, color: cor),
-                  const SizedBox(width: 6),
-                  Text(
-                    estoque == null ? nome : '$nome · $estoque',
-                    style: TextStyle(fontSize: 12.5, color: c.textoSuave),
-                  ),
-                ],
-              );
-            },
-          ),
-      ],
-    );
-  }
-}
-
-/// Gráfico de linha das leituras: UMA linha por sensor, eixo X em tempo real
-/// (cores vindas do tema claro/escuro).
-class _GraficoLinha extends StatelessWidget {
-  const _GraficoLinha({
-    required this.serie,
-    required this.unidade,
-    required this.horas,
-  });
-
-  final SerieLeituras serie;
-  final String unidade;
-  final int horas;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.cores;
-    final cores = _paleta(c);
-
-    // Cada trecho contínuo de cada sensor vira uma linha do gráfico.
-    final trechos = <List<Leitura>>[];
-    final corDoTrecho = <Color>[];
-    var indiceSensor = 0;
-    for (final lista in serie.porSensor.values) {
-      final cor = cores[indiceSensor++ % cores.length];
-      for (final t in _trechos(lista)) {
-        trechos.add(t);
-        corDoTrecho.add(cor);
-      }
-    }
-    double xDe(Leitura l) => l.lidoEm.millisecondsSinceEpoch.toDouble();
-
-    final todos = serie.pontos;
-    final valores = todos.map((l) => l.valor);
-    final menor = valores.reduce((a, b) => a < b ? a : b);
-    final maior = valores.reduce((a, b) => a > b ? a : b);
-    var minX = todos.map(xDe).reduce(math.min);
-    var maxX = todos.map(xDe).reduce(math.max);
-    if (maxX <= minX) maxX = minX + 60000; // um só instante: abre 1 minuto
-
-    // Limites e intervalo do eixo Y "redondos": o mínimo e o máximo caem em
-    // linhas da grade, então nenhum rótulo se sobrepõe a outro.
-    final passo = _passoDoEixo(maior - menor);
-    final minY = (menor / passo).floor() * passo - (menor == maior ? passo : 0);
-    final maxY = (maior / passo).ceil() * passo + (menor == maior ? passo : 0);
-
-    // Em janelas longas o eixo X mostra dia e hora; nas curtas, só a hora.
-    final rotuloX = DateFormat(horas > 48 ? 'dd/MM\nHH:mm' : 'HH:mm');
-    final rotuloDica = DateFormat('dd/MM HH:mm');
-    final numero = NumberFormat('#,##0.##', 'pt_BR');
-    final estiloEixo = TextStyle(color: c.graficoTexto, fontSize: 10.5);
-    final intervaloX = (maxX - minX) / 4;
-
-    return LineChart(
-      LineChartData(
-        minX: minX,
-        maxX: maxX,
-        minY: minY,
-        maxY: maxY,
-        gridData: FlGridData(
-          drawVerticalLine: false,
-          horizontalInterval: passo,
-          getDrawingHorizontalLine: (_) =>
-              FlLine(color: c.graficoGrade, strokeWidth: 1),
-        ),
-        borderData: FlBorderData(show: false),
-        titlesData: FlTitlesData(
-          topTitles: const AxisTitles(
-            sideTitles: SideTitles(showTitles: false),
-          ),
-          rightTitles: const AxisTitles(
-            sideTitles: SideTitles(showTitles: false),
-          ),
-          leftTitles: AxisTitles(
-            sideTitles: SideTitles(
-              showTitles: true,
-              reservedSize: 46,
-              interval: passo,
-              getTitlesWidget: (valor, meta) => SideTitleWidget(
-                meta: meta,
-                child: Text(numero.format(valor), style: estiloEixo),
-              ),
-            ),
-          ),
-          bottomTitles: AxisTitles(
-            sideTitles: SideTitles(
-              showTitles: true,
-              reservedSize: horas > 48 ? 40 : 28,
-              interval: intervaloX,
-              getTitlesWidget: (valor, meta) => SideTitleWidget(
-                meta: meta,
-                space: 8,
-                child: Text(
-                  rotuloX.format(
-                    DateTime.fromMillisecondsSinceEpoch(valor.toInt()),
-                  ),
-                  textAlign: TextAlign.center,
-                  style: estiloEixo,
+            CampoSelecao<int>(
+              rotulo: 'Sensor',
+              valor: sensores.any((s) => s.id == _sensorId) ? _sensorId : 0,
+              itens: [
+                const DropdownMenuItem(
+                  value: 0,
+                  child: Text('Todos os sensores'),
                 ),
-              ),
+                for (final s in sensores)
+                  DropdownMenuItem(value: s.id, child: Text(s.nome)),
+              ],
+              onChanged: (v) =>
+                  setState(() => _sensorId = (v == null || v == 0) ? null : v),
             ),
+            CampoSelecao<TipoSensor?>(
+              rotulo: 'Tipo de medição',
+              valor: _tipo,
+              itens: [
+                const DropdownMenuItem(
+                  value: null,
+                  child: Text('Todos os tipos de medição'),
+                ),
+                for (final t in TipoSensor.values)
+                  DropdownMenuItem(value: t, child: Text(t.rotuloComUnidade)),
+              ],
+              onChanged: (v) => setState(() {
+                _tipo = v;
+                _sensorId = null;
+              }),
+            ),
+            CampoData(
+              rotulo: 'Data inicial',
+              valor: _dataIni,
+              aoMudar: (d) => setState(() => _dataIni = d),
+            ),
+            CampoData(
+              rotulo: 'Data final',
+              valor: _dataFim,
+              aoMudar: (d) => setState(() => _dataFim = d),
+            ),
+            CampoSelecao<int>(
+              rotulo: 'Janela sem datas',
+              valor: _horas,
+              itens: [
+                for (final e in janelasDeHoras.entries)
+                  DropdownMenuItem(value: e.key, child: Text(e.value)),
+              ],
+              onChanged: (v) => setState(() => _horas = v ?? 24),
+            ),
+          ],
+          acoes: [
+            ElevatedButton(
+              onPressed: _aplicar,
+              child: const Text('Aplicar filtros'),
+            ),
+            OutlinedButton(
+              onPressed: _limpar,
+              child: const Text('Limpar filtros'),
+            ),
+          ],
+        ),
+        if (_erro != null) FeedbackBox.erros([_erro!]),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: TextoAuxiliar(
+            'Atualização automática ativa. Valores atuais mostram a última leitura '
+            'recebida; gráficos mostram leituras e médias do período.',
           ),
         ),
-        lineTouchData: LineTouchData(
-          touchTooltipData: LineTouchTooltipData(
-            getTooltipColor: (_) => c.fundoCardAlt,
-            getTooltipItems: (toques) => [
-              for (final toque in toques)
-                LineTooltipItem(
-                  '${numero.format(toque.y)} $unidade\n',
-                  TextStyle(
-                    color: c.texto,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
-                  ),
-                  children: [
-                    TextSpan(
-                      text:
-                          '${trechos[toque.barIndex][toque.spotIndex].sensorNome ?? 'Sensor'}'
-                          ' · ${rotuloDica.format(trechos[toque.barIndex][toque.spotIndex].lidoEm)}',
-                      style: TextStyle(
-                        color: c.textoSuave,
-                        fontWeight: FontWeight.w400,
-                        fontSize: 11.5,
+        if (_carregando) ...[
+          const LinearProgressIndicator(minHeight: 2),
+          const SizedBox(height: 16),
+        ],
+        SectionCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const TituloCartao('Leituras atuais', espacoAbaixo: 6),
+              const TextoAuxiliar(
+                'Último valor recebido de cada sensor selecionado. O período filtra o '
+                'histórico; leituras atuais preservam a data real da última medição.',
+              ),
+              const SizedBox(height: 14),
+              if (_atuais.isEmpty && !_carregando)
+                const TextoVazio('Nenhum sensor nos filtros selecionados.')
+              else
+                GradeResponsiva(
+                  larguraMinima: 230,
+                  maximoColunas: 4,
+                  espaco: 12,
+                  filhos: [
+                    for (final a in _atuais)
+                      CartaoLeituraAtual(
+                        atual: a,
+                        aoTocar: () =>
+                            abrir(context, '/sensores/${a.sensorId}'),
                       ),
-                    ),
                   ],
                 ),
             ],
           ),
         ),
-        lineBarsData: [
-          for (var i = 0; i < trechos.length; i++)
-            LineChartBarData(
-              spots: [for (final l in trechos[i]) FlSpot(xDe(l), l.valor)],
-              // Sem curva: suavizar sugeriria valores que ninguém mediu.
-              isCurved: false,
-              color: corDoTrecho[i],
-              barWidth: 2.4,
-              // Trecho de 1–2 pontos (isolado por lacunas) fica visível com pontos.
-              dotData: FlDotData(
-                show: trechos[i].length <= 2 || todos.length <= 30,
+        if (tiposComDados.isNotEmpty) ...[
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                'Tipos de medição exibidos',
+                style: TextStyle(fontSize: 13, color: c.textoSuave),
               ),
-              belowBarData: BarAreaData(
-                show: trechos.length == 1,
-                color: c.graficoArea,
+              for (final t in tiposComDados)
+                FilterChip(
+                  label: Text(t.label),
+                  selected: !_ocultos.contains(t),
+                  onSelected: (v) =>
+                      setState(() => v ? _ocultos.remove(t) : _ocultos.add(t)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Wrap(
+              spacing: 8,
+              children: [
+                OutlinedButton(
+                  onPressed: () => setState(_recolhidos.clear),
+                  child: const Text('Expandir todos'),
+                ),
+                OutlinedButton(
+                  onPressed: () =>
+                      setState(() => _recolhidos.addAll(TipoSensor.values)),
+                  child: const Text('Recolher todos'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+        ],
+        for (final t in tiposComDados)
+          if (!_ocultos.contains(t))
+            _SecaoDoTipo(
+              tipo: t,
+              serie: _series[t] ?? SerieLeituras.vazia,
+              recolhida: _recolhidos.contains(t),
+              aoAlternar: () => setState(
+                () => _recolhidos.contains(t)
+                    ? _recolhidos.remove(t)
+                    : _recolhidos.add(t),
               ),
             ),
-        ],
-      ),
+        if (!_carregando)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 18, top: 4),
+            child: Text(
+              '$totalLeituras leituras no período.',
+              style: TextStyle(color: c.texto, fontSize: 14),
+            ),
+          ),
+        SectionCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const TituloCartao('Histórico completo', espacoAbaixo: 8),
+              const TextoAuxiliar(
+                'Consulte cada medição e exporte os registros no relatório. Cada variável '
+                'tem gráfico e unidade próprios; escolha acima quais tipos exibir e recolha '
+                'os que não precisa ver.',
+              ),
+              const SizedBox(height: 14),
+              OutlinedButton(
+                onPressed: () {
+                  final q = [
+                    if (_filtro.estoqueId != null)
+                      'estoque_id=${_filtro.estoqueId}',
+                    if (_filtro.sensorId != null)
+                      'sensor_id=${_filtro.sensorId}',
+                  ].join('&');
+                  abrir(context, '/relatorios${q.isEmpty ? '' : '?$q'}');
+                },
+                child: const Text('Consultar histórico e exportar'),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
 
-/// Intervalo "redondo" (1, 2, 5 × 10ⁿ) para que o eixo Y tenha cerca de cinco
-/// divisões. [faixa] é a diferença entre o maior e o menor valor.
-double _passoDoEixo(double faixa) {
-  if (faixa <= 0) return 1;
-  final bruto = faixa / 5;
-  final potencia = math
-      .pow(10, (math.log(bruto) / math.ln10).floor())
-      .toDouble();
-  final fracao = bruto / potencia;
-  final multiplo = fracao <= 1 ? 1 : (fracao <= 2 ? 2 : (fracao <= 5 ? 5 : 10));
-  return multiplo * potencia;
+/// Seção recolhível de um tipo de medição, com resumo e gráfico.
+class _SecaoDoTipo extends StatelessWidget {
+  const _SecaoDoTipo({
+    required this.tipo,
+    required this.serie,
+    required this.recolhida,
+    required this.aoAlternar,
+  });
+
+  final TipoSensor tipo;
+  final SerieLeituras serie;
+  final bool recolhida;
+  final VoidCallback aoAlternar;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.cores;
+    final sensores = serie.porSensor.length;
+    final ultima = serie.ultima;
+    final resumo = [
+      '$sensores ${sensores == 1 ? 'sensor' : 'sensores'}',
+      '${serie.total} leituras',
+      if (ultima != null)
+        'última: ${DateFormat('dd/MM/yyyy HH:mm:ss').format(ultima)}',
+      if (serie.sensoresDesatualizados.isNotEmpty)
+        'há sensor sem leituras recentes',
+    ].join(' · ');
+
+    return SectionCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            onTap: aoAlternar,
+            borderRadius: BorderRadius.circular(10),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 14, 18, 14),
+              child: Row(
+                children: [
+                  Icon(
+                    recolhida ? Icons.arrow_right : Icons.arrow_drop_down,
+                    color: c.texto,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          tipo.rotuloComUnidade,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        Text(
+                          resumo,
+                          style: TextStyle(fontSize: 12.5, color: c.textoSuave),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (!recolhida) ...[
+            Divider(height: 1, color: c.borda),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 20, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  GraficoSerie(serie: serie, unidade: tipo.unidade),
+                  const SizedBox(height: 12),
+                  TextoAuxiliar(legendaDoGrafico()),
+                  if (serie.sensoresDesatualizados.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    FeedbackBox.aviso(
+                      'Sem leituras recentes: ${_nomes(serie)}. O último valor desses '
+                      'sensores está fora do prazo de comunicação.',
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  String _nomes(SerieLeituras s) {
+    final nomes = <int, String>{
+      for (final p in s.pontos)
+        if (p.sensorNome != null) p.sensorId: p.sensorNome!,
+      for (final a in s.atuais) a.sensorId: a.nome,
+    };
+    return s.sensoresDesatualizados
+        .map((id) => nomes[id] ?? 'sensor $id')
+        .join(', ');
+  }
+}
+
+class _Filtro {
+  final int? estoqueId;
+  final int? sensorId;
+  final TipoSensor? tipo;
+  final DateTime? dataIni;
+  final DateTime? dataFim;
+  final int horas;
+
+  const _Filtro({
+    this.estoqueId,
+    this.sensorId,
+    this.tipo,
+    this.dataIni,
+    this.dataFim,
+    this.horas = 24,
+  });
 }

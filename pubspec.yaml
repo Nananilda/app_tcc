@@ -15,7 +15,10 @@ dependencies:
   go_router: ^17.4.0
   provider: ^6.1.2
   fl_chart: ^1.2.0
-  intl: 0.20.2
+  # A versão do intl é fixada pelo flutter_localizations de cada versão do
+  # Flutter (0.20.2 em umas, 0.20.3+ em outras). "any" deixa o Flutter
+  # instalado escolher a correta — fixar um número quebrava o `flutter pub get`.
+  intl: any
   http: ^1.2.0
   shared_preferences: ^2.5.0
   share_plus: ^11.0.0

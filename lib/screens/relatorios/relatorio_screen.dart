@@ -1,55 +1,80 @@
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
-import 'package:share_plus/share_plus.dart';
 
+import '../../models/estoque.dart';
+import '../../models/filtros.dart';
 import '../../models/leitura.dart';
 import '../../models/sensor.dart';
+import '../../navegacao/modulos.dart';
 import '../../state/app_state.dart';
 import '../../theme/cores.dart';
+import '../../widgets/cabecalho_pagina.dart';
 import '../../widgets/campo_selecao.dart';
+import '../../widgets/campos.dart';
+import '../../widgets/compartilhar_arquivo.dart';
 import '../../widgets/feedback_box.dart';
-import '../../widgets/linha_campos.dart';
-import '../../widgets/nav_rodape.dart';
+import '../../widgets/grade.dart';
+import '../../widgets/grafico_serie.dart';
 import '../../widgets/section_card.dart';
+import '../../widgets/status_badge.dart';
 import '../../widgets/tabela_dados.dart';
 import '../../widgets/tela_padrao.dart';
 import '../../widgets/titulos.dart';
 
-/// Relatório de qualidade ambiental — equivale a relatorio_qualidade.php.
-///
-/// Filtra por sensor, período e faixa de valores. O resumo estatístico
-/// (média/mínimo/máximo) é calculado pelo banco sobre TODAS as leituras do
-/// filtro; a tabela detalhada mostra as mais recentes.
+final _dataHora = DateFormat('dd/MM/yyyy HH:mm:ss');
+
+/// Relatório de qualidade ambiental — equivale a relatorio_qualidade.php:
+/// filtros, exportação completa (CSV/PDF), resumo estatístico, gráficos por
+/// tipo, histórico paginado e alertas do período.
 class RelatorioScreen extends StatefulWidget {
-  const RelatorioScreen({super.key});
+  const RelatorioScreen({super.key, this.estoqueId, this.sensorId});
+
+  final int? estoqueId;
+  final int? sensorId;
 
   @override
   State<RelatorioScreen> createState() => _RelatorioScreenState();
 }
 
 class _RelatorioScreenState extends State<RelatorioScreen> {
-  static const _porPagina = 50;
-  int _estoqueId = 0; // 0 = todos
-
-  TipoSensor? _sensor;
-  DateTime _dataIni = DateTime.now().subtract(const Duration(days: 7));
-  DateTime _dataFim = DateTime.now();
+  late DateTime _dataIni;
+  late DateTime _dataFim;
+  int? _estoqueId;
+  int? _sensorId;
+  TipoSensor? _tipo;
   final _minCtrl = TextEditingController();
   final _maxCtrl = TextEditingController();
+  int _porPagina = 25;
+
+  late FiltroRelatorio _filtro;
+  int _pagina = 1;
+  int _porPaginaAplicado = 25;
 
   RelatorioResultado _resultado = RelatorioResultado.vazio;
+  Map<TipoSensor, SerieLeituras> _series = {};
+  bool _carregando = true;
+  bool _exportando = false;
   String? _erro;
-  bool _carregando = false;
-
-  final _numero = NumberFormat('#,##0.00', 'pt_BR');
 
   @override
   void initState() {
     super.initState();
-    context.read<AppState>().carregarEstoques();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _filtrar());
+    final padrao = FiltroRelatorio.ultimaSemana();
+    _dataIni = padrao.inicio;
+    _dataFim = padrao.fim;
+    _estoqueId = widget.estoqueId;
+    _sensorId = widget.sensorId;
+    _filtro = FiltroRelatorio(
+      inicio: _dataIni,
+      fim: _dataFim,
+      estoqueId: _estoqueId,
+      sensorId: _sensorId,
+    );
+    final app = context.read<AppState>();
+    app.carregarEstoques();
+    app.carregarSensores();
+    _consultar(graficos: true);
   }
 
   @override
@@ -59,439 +84,445 @@ class _RelatorioScreenState extends State<RelatorioScreen> {
     super.dispose();
   }
 
-  /// Com [acrescentar], busca a PRÓXIMA página e soma à tabela atual.
-  Future<void> _filtrar({bool acrescentar = false}) async {
+  double? _numero(TextEditingController c) =>
+      double.tryParse(c.text.trim().replaceAll(',', '.'));
+
+  Future<void> _consultar({bool graficos = false}) async {
     setState(() {
       _carregando = true;
       _erro = null;
     });
-    final pagina = acrescentar ? _resultado.pagina + 1 : 1;
-    final min = double.tryParse(_minCtrl.text.replaceAll(',', '.'));
-    final max = double.tryParse(_maxCtrl.text.replaceAll(',', '.'));
-
-    final resposta = await context.read<AppState>().carregarRelatorio(
-      _dataIni,
-      _dataFim,
-      sensor: _sensor,
-      valorMin: min,
-      valorMax: max,
-      estoqueId: _estoqueId == 0 ? null : _estoqueId,
-      pagina: pagina,
-      porPagina: _porPagina,
+    final app = context.read<AppState>();
+    final r = await app.carregarRelatorio(
+      _filtro,
+      pagina: _pagina,
+      porPagina: _porPaginaAplicado,
     );
-
+    if (!mounted) return;
+    if (!r.ok) {
+      setState(() {
+        _carregando = false;
+        _erro = r.erro;
+      });
+      return;
+    }
+    final resultado = r.dados!;
+    var series = _series;
+    if (graficos) {
+      // Um gráfico por tipo presente no resumo (médias por intervalo).
+      final tipos = [for (final s in resultado.resumo) s.tipo];
+      final respostas = await Future.wait([
+        for (final t in tipos)
+          app.carregarLeituras(
+            t,
+            estoqueId: _filtro.estoqueId,
+            sensorId: _filtro.sensorId,
+            dataIni: _filtro.inicio,
+            dataFim: _filtro.fim,
+          ),
+      ]);
+      series = {
+        for (var i = 0; i < tipos.length; i++)
+          if (respostas[i].ok) tipos[i]: respostas[i].dados!,
+      };
+    }
     if (!mounted) return;
     setState(() {
-      if (resposta.ok) {
-        final novo = resposta.dados!;
-        _resultado = acrescentar
-            ? RelatorioResultado(
-                leituras: [..._resultado.leituras, ...novo.leituras],
-                resumo: novo.resumo,
-                total: novo.total,
-                totalAlertas: novo.totalAlertas,
-                pagina: novo.pagina,
-                porPagina: novo.porPagina,
-                segundosForaLimites: novo.segundosForaLimites,
-              )
-            : novo;
-      }
-      _erro = resposta.erro;
+      _resultado = resultado;
+      _series = series;
       _carregando = false;
     });
   }
 
-  bool _exportando = false;
+  void _aplicar() {
+    final min = _numero(_minCtrl);
+    final max = _numero(_maxCtrl);
+    final erros = <String>[
+      if (_dataIni.isAfter(_dataFim))
+        'A data final deve ser posterior à inicial.',
+      if (_minCtrl.text.trim().isNotEmpty && min == null)
+        'Valor mínimo inválido.',
+      if (_maxCtrl.text.trim().isNotEmpty && max == null)
+        'Valor máximo inválido.',
+      if (min != null && max != null && min > max)
+        'O valor mínimo não pode ser maior que o máximo.',
+    ];
+    if (erros.isNotEmpty) {
+      setState(() => _erro = erros.join('\n'));
+      return;
+    }
+    _filtro = FiltroRelatorio(
+      inicio: _dataIni,
+      fim: _dataFim,
+      tipo: _tipo,
+      valorMin: min,
+      valorMax: max,
+      estoqueId: _estoqueId,
+      sensorId: _sensorId,
+    );
+    _pagina = 1;
+    _porPaginaAplicado = _porPagina;
+    _consultar(graficos: true);
+  }
 
-  /// Baixa TODOS os registros do filtro (não só a página) e abre o
-  /// compartilhamento/salvamento do sistema.
+  void _limpar() {
+    final padrao = FiltroRelatorio.ultimaSemana();
+    setState(() {
+      _dataIni = padrao.inicio;
+      _dataFim = padrao.fim;
+      _estoqueId = null;
+      _sensorId = null;
+      _tipo = null;
+      _minCtrl.clear();
+      _maxCtrl.clear();
+      _porPagina = 25;
+    });
+    _aplicar();
+  }
+
   Future<void> _exportar(String formato) async {
     setState(() {
       _exportando = true;
       _erro = null;
     });
-    final min = double.tryParse(_minCtrl.text.replaceAll(',', '.'));
-    final max = double.tryParse(_maxCtrl.text.replaceAll(',', '.'));
-    final resposta = await context.read<AppState>().exportarRelatorio(
+    final r = await context.read<AppState>().exportarRelatorio(
       formato,
-      _dataIni,
-      _dataFim,
-      sensor: _sensor,
-      valorMin: min,
-      valorMax: max,
-      estoqueId: _estoqueId == 0 ? null : _estoqueId,
+      _filtro,
     );
     if (!mounted) return;
-    if (!resposta.ok) {
-      setState(() {
-        _exportando = false;
-        _erro = resposta.erro;
-      });
-      return;
-    }
-    final nome = 'relatorio-akron.$formato';
-    try {
-      await SharePlus.instance.share(
-        ShareParams(
-          files: [
-            XFile.fromData(
-              resposta.dados!,
-              mimeType: formato == 'pdf' ? 'application/pdf' : 'text/csv',
-              name: nome,
-            ),
-          ],
-          fileNameOverrides: [nome],
-        ),
+    String? erro = r.erro;
+    if (r.ok) {
+      erro = await compartilharArquivo(
+        r.dados!,
+        nome: 'akron-relatorio',
+        formato: formato,
       );
-    } catch (_) {
-      if (mounted) setState(() => _erro = 'Não foi possível compartilhar o arquivo.');
     }
-    if (mounted) setState(() => _exportando = false);
-  }
-
-  void _limparFiltros() {
+    if (!mounted) return;
     setState(() {
-      _sensor = null;
-      _estoqueId = 0;
-      _dataIni = DateTime.now().subtract(const Duration(days: 7));
-      _dataFim = DateTime.now();
-      _minCtrl.clear();
-      _maxCtrl.clear();
+      _exportando = false;
+      _erro = erro;
     });
-    _filtrar();
-  }
-
-  Future<void> _selecionarData({required bool inicio}) async {
-    final selecionado = await showDatePicker(
-      context: context,
-      initialDate: inicio ? _dataIni : _dataFim,
-      firstDate: DateTime.now().subtract(const Duration(days: 365)),
-      lastDate: DateTime.now(),
-      helpText: inicio ? 'Data inicial' : 'Data final',
-    );
-    if (selecionado == null) return;
-    setState(() {
-      // O período nunca fica invertido: a outra ponta acompanha a escolhida
-      if (inicio) {
-        _dataIni = selecionado;
-        if (_dataFim.isBefore(_dataIni)) {
-          _dataFim = _dataIni;
-        }
-      } else {
-        _dataFim = selecionado;
-        if (_dataIni.isAfter(_dataFim)) {
-          _dataIni = _dataFim;
-        }
-      }
-    });
-    _filtrar();
   }
 
   @override
   Widget build(BuildContext context) {
+    final app = context.watch<AppState>();
     final c = context.cores;
-    final dataFmt = DateFormat('dd/MM/yyyy');
-    final dataHoraFmt = DateFormat('dd/MM/yyyy HH:mm');
-    final leituras = _resultado.leituras;
-    final resumo = _resultado.resumo;
+    final r = _resultado;
+    final sensores = app.sensores
+        .where((s) => _estoqueId == null || s.estoqueId == _estoqueId)
+        .where((s) => _tipo == null || s.tipo == _tipo)
+        .toList();
+    final minutosFora = NumberFormat(
+      '#,##0.0',
+      'pt_BR',
+    ).format(r.segundosForaLimites / 60);
 
     return TelaPadrao(
-      secao: 'Relatórios',
+      modulo: ModuloAkron.relatorios,
       children: [
-        const TituloPagina('Relatório de Qualidade Ambiental'),
+        const CabecalhoPagina(
+          titulo: 'Relatórios',
+          subtitulo:
+              'Analise o período e exporte todos os registros dos estoques autorizados.',
+          modulo: ModuloAkron.relatorios,
+          acoes: [BotaoVoltar(padrao: '/painel')],
+        ),
+        CartaoFiltros(
+          larguraCampo: 200,
+          campos: [
+            CampoSelecao<int>(
+              rotulo: 'Estoque',
+              valor: _estoqueId ?? 0,
+              itens: [
+                const DropdownMenuItem(
+                  value: 0,
+                  child: Text('Todos os autorizados'),
+                ),
+                for (final Estoque e in app.estoques)
+                  DropdownMenuItem(value: e.id, child: Text(e.nome)),
+              ],
+              onChanged: (v) => setState(() {
+                _estoqueId = (v == null || v == 0) ? null : v;
+                _sensorId = null;
+              }),
+            ),
+            CampoSelecao<int>(
+              rotulo: 'Sensor',
+              valor: sensores.any((s) => s.id == _sensorId) ? _sensorId : 0,
+              itens: [
+                const DropdownMenuItem(
+                  value: 0,
+                  child: Text('Todos os sensores'),
+                ),
+                for (final s in sensores)
+                  DropdownMenuItem(value: s.id, child: Text(s.nome)),
+              ],
+              onChanged: (v) =>
+                  setState(() => _sensorId = (v == null || v == 0) ? null : v),
+            ),
+            CampoSelecao<TipoSensor?>(
+              rotulo: 'Tipo de medição',
+              valor: _tipo,
+              itens: [
+                const DropdownMenuItem(
+                  value: null,
+                  child: Text('Todos os tipos de medição'),
+                ),
+                for (final t in TipoSensor.values)
+                  DropdownMenuItem(value: t, child: Text(t.rotuloComUnidade)),
+              ],
+              onChanged: (v) => setState(() {
+                _tipo = v;
+                _sensorId = null;
+              }),
+            ),
+            CampoData(
+              rotulo: 'Data inicial',
+              valor: _dataIni,
+              aoMudar: (d) => setState(() => _dataIni = d ?? _dataIni),
+            ),
+            CampoData(
+              rotulo: 'Data final',
+              valor: _dataFim,
+              aoMudar: (d) => setState(() => _dataFim = d ?? _dataFim),
+            ),
+            TextField(
+              controller: _minCtrl,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+                signed: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Valor mínimo',
+                floatingLabelBehavior: FloatingLabelBehavior.always,
+              ),
+            ),
+            TextField(
+              controller: _maxCtrl,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+                signed: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Valor máximo',
+                floatingLabelBehavior: FloatingLabelBehavior.always,
+              ),
+            ),
+            CampoSelecao<int>(
+              rotulo: 'Registros por página',
+              valor: _porPagina,
+              itens: [
+                for (final n in const [25, 50, 100, 200])
+                  DropdownMenuItem(value: n, child: Text('$n')),
+              ],
+              onChanged: (v) => setState(() => _porPagina = v ?? 25),
+            ),
+          ],
+          acoes: [
+            ElevatedButton(
+              onPressed: _aplicar,
+              child: const Text('Aplicar filtros'),
+            ),
+            OutlinedButton(
+              onPressed: _limpar,
+              child: const Text('Limpar filtros'),
+            ),
+          ],
+        ),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            ElevatedButton(
+              onPressed: _exportando ? null : () => _exportar('csv'),
+              child: const Text('Baixar CSV'),
+            ),
+            OutlinedButton(
+              onPressed: _exportando ? null : () => _exportar('pdf'),
+              child: const Text('Baixar PDF'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        if (_erro != null) FeedbackBox.erros(_erro!.split('\n')),
         if (_carregando) ...[
           const LinearProgressIndicator(minHeight: 2),
           const SizedBox(height: 16),
         ],
-        FeedbackBox.erros([?_erro]),
-
-        // ── Filtros ──
         SectionCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const RotuloSecao('Filtros'),
-              LayoutBuilder(
-                builder: (context, restricoes) {
-                  final sensor = CampoSelecao<TipoSensor?>(
-                    rotulo: 'Sensor',
-                    valor: _sensor,
-                    dica: '— Todos —',
-                    itens: [
-                      const DropdownMenuItem(
-                        value: null,
-                        child: Text('— Todos —'),
-                      ),
-                      for (final t in TipoSensor.values)
-                        DropdownMenuItem(
-                          value: t,
-                          child: Text(t.rotuloComUnidade),
-                        ),
-                    ],
-                    onChanged: (v) {
-                      setState(() => _sensor = v);
-                      _filtrar();
-                    },
-                  );
-                  final estoque = CampoSelecao<int>(
-                    rotulo: 'Estoque',
-                    valor: _estoqueId,
-                    itens: [
-                      const DropdownMenuItem(value: 0, child: Text('— Todos —')),
-                      for (final e in context.watch<AppState>().estoques)
-                        DropdownMenuItem(value: e.id, child: Text(e.nome)),
-                    ],
-                    onChanged: (v) {
-                      setState(() => _estoqueId = v ?? 0);
-                      _filtrar();
-                    },
-                  );
-                  final de = _CampoData(
-                    rotulo: 'De',
-                    texto: dataFmt.format(_dataIni),
-                    aoTocar: () => _selecionarData(inicio: true),
-                  );
-                  final ate = _CampoData(
-                    rotulo: 'Até',
-                    texto: dataFmt.format(_dataFim),
-                    aoTocar: () => _selecionarData(inicio: false),
-                  );
-                  final minimo = TextField(
-                    controller: _minCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(
-                      decimal: true,
-                    ),
-                    decoration: const InputDecoration(labelText: 'Valor mín.'),
-                    onSubmitted: (_) => _filtrar(),
-                  );
-                  final maximo = TextField(
-                    controller: _maxCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(
-                      decimal: true,
-                    ),
-                    decoration: const InputDecoration(labelText: 'Valor máx.'),
-                    onSubmitted: (_) => _filtrar(),
-                  );
-
-                  // Celular: sensor em linha própria e os demais campos em pares
-                  if (restricoes.maxWidth < 560) {
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        estoque,
-                        const SizedBox(height: 16),
-                        sensor,
-                        const SizedBox(height: 16),
-                        LinhaCampos(larguraMinima: 0, children: [de, ate]),
-                        const SizedBox(height: 16),
-                        LinhaCampos(
-                          larguraMinima: 0,
-                          children: [minimo, maximo],
-                        ),
-                      ],
-                    );
-                  }
-
-                  // Computador: tudo em uma linha (quebra se faltar espaço)
-                  return Wrap(
-                    spacing: 14,
-                    runSpacing: 16,
-                    children: [
-                      SizedBox(width: 230, child: estoque),
-                      SizedBox(width: 230, child: sensor),
-                      SizedBox(width: 160, child: de),
-                      SizedBox(width: 160, child: ate),
-                      SizedBox(width: 120, child: minimo),
-                      SizedBox(width: 120, child: maximo),
-                    ],
-                  );
-                },
+              const TituloCartao('Resumo estatístico', espacoAbaixo: 8),
+              Text(
+                '${r.total} leituras · ${r.totalAlertas} alertas · $minutosFora minutos estimados fora dos limites.',
+                style: TextStyle(color: c.texto, fontSize: 14),
               ),
-              const SizedBox(height: 18),
-              Row(
-                children: [
-                  ElevatedButton(
-                    onPressed: _filtrar,
-                    child: const Text('Filtrar'),
-                  ),
-                  const SizedBox(width: 12),
-                  TextButton(
-                    onPressed: _limparFiltros,
-                    child: const Text('Limpar filtros'),
-                  ),
-                ],
+              const SizedBox(height: 8),
+              const TextoAuxiliar(
+                'O tempo é estimado entre leituras consecutivas dentro do prazo de '
+                'comunicação, sem preencher lacunas. Filtros por valor desativam essa '
+                'estimativa. Os resumos e as exportações incluem todos os registros, '
+                'independentemente da página.',
               ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 12,
-                runSpacing: 8,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: _exportando ? null : () => _exportar('csv'),
-                    icon: const Icon(Icons.table_chart_outlined, size: 18),
-                    label: const Text('Exportar CSV'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: _exportando ? null : () => _exportar('pdf'),
-                    icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
-                    label: const Text('Exportar PDF'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-
-        // ── Resumo estatístico ──
-        if (resumo.isNotEmpty) ...[
-          const TituloCartao('Resumo do período', espacoAbaixo: 10),
-          SectionCard(
-            padding: EdgeInsets.zero,
-            child: TabelaDados(
-              colunas: const [
-                'Sensor',
-                'Leituras',
-                'Média',
-                'Mínimo',
-                'Máximo',
-                'Fora dos limites',
-              ],
-              centralizar: const {1, 2, 3, 4, 5},
-              linhas: [
-                for (final r in resumo)
-                  [
-                    Text(r.tipo.rotuloComUnidade),
-                    Text('${r.total}'),
-                    Text(_numero.format(r.media)),
-                    Text(_numero.format(r.minimo)),
-                    Text(_numero.format(r.maximo)),
-                    Text('${r.foraLimites}'),
+              const SizedBox(height: 14),
+              if (r.resumo.isEmpty)
+                const TextoVazio(
+                  'Nenhuma leitura encontrada para os filtros selecionados.',
+                )
+              else
+                TabelaDados(
+                  colunas: const [
+                    'Tipo',
+                    'Leituras',
+                    'Média',
+                    'Mínimo',
+                    'Máximo',
+                    'Fora dos limites',
                   ],
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 16),
-            child: Text(
-              'Alertas no período: ${_resultado.totalAlertas}'
-              '${_resultado.segundosForaLimites > 0 ? " · Tempo estimado fora dos limites: ${Duration(seconds: _resultado.segundosForaLimites).inMinutes} min" : ""}',
-              style: TextStyle(color: c.textoSuave, fontSize: 13),
-            ),
-          ),
-        ],
-
-        // ── Leituras detalhadas ──
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
-            children: [
-              Text(
-                'Leituras detalhadas',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const SizedBox(width: 8),
-              Text(
-                '(${leituras.length} de ${_resultado.total} registros)',
-                style: TextStyle(color: c.textoSuave, fontSize: 13),
-              ),
-            ],
-          ),
-        ),
-        if (leituras.isEmpty)
-          const TextoVazio(
-            'Nenhuma leitura encontrada com os filtros aplicados.',
-          )
-        else
-          SectionCard(
-            padding: EdgeInsets.zero,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 420),
-              child: SingleChildScrollView(
-                child: TabelaDados(
-                  colunas: const ['Sensor', 'Valor', 'Data/Hora'],
                   linhas: [
-                    for (final l in leituras)
+                    for (final s in r.resumo)
                       [
-                        Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(l.sensorTipo.rotuloComUnidade),
-                            if (l.sensorNome != null)
-                              Text(
-                                l.estoqueNome == null
-                                    ? l.sensorNome!
-                                    : '${l.sensorNome} · ${l.estoqueNome}',
-                                style: TextStyle(
-                                  color: c.textoSuave,
-                                  fontSize: 12,
-                                ),
-                              ),
-                          ],
-                        ),
-                        Text(_numero.format(l.valor)),
-                        Text(dataHoraFmt.format(l.lidoEm)),
+                        Text(s.tipo.rotuloComUnidade),
+                        Text('${s.total}'),
+                        Text(formatarNumero(s.media)),
+                        Text(formatarNumero(s.minimo)),
+                        Text(formatarNumero(s.maximo)),
+                        Text('${s.foraLimites}'),
                       ],
                   ],
                 ),
+            ],
+          ),
+        ),
+        if (_series.isNotEmpty) ...[
+          GradeResponsiva(
+            larguraMinima: 420,
+            maximoColunas: 2,
+            filhos: [
+              for (final e in _series.entries)
+                SectionCard(
+                  margin: EdgeInsets.zero,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      TituloCartao('${e.key.label} no período'),
+                      GraficoSerie(
+                        serie: e.value,
+                        unidade: e.key.unidade,
+                        altura: 240,
+                      ),
+                      const SizedBox(height: 10),
+                      TextoAuxiliar(legendaDoGrafico(historico: true)),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 20),
+        ],
+        SectionCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const TituloCartao('Histórico de leituras'),
+              if (r.leituras.isEmpty)
+                const TextoVazio('Nenhuma leitura no período.')
+              else
+                TabelaDados(
+                  colunas: const [
+                    'Data e horário',
+                    'Estoque',
+                    'Sensor',
+                    'Tipo',
+                    'Valor',
+                    'Unidade',
+                    'Situação',
+                    'Origem',
+                  ],
+                  linhas: [
+                    for (final l in r.leituras)
+                      [
+                        Text(_dataHora.format(l.lidoEm)),
+                        Text(l.estoqueNome ?? ''),
+                        Text(l.sensorNome ?? ''),
+                        Text(l.sensorTipo.label),
+                        Text(formatarNumero(l.valor)),
+                        Text(l.sensorTipo.unidade),
+                        StatusBadge.situacao(l.situacao),
+                        Text(rotuloOrigem(l.origem)),
+                      ],
+                  ],
+                ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (_pagina > 1)
+                    OutlinedButton(
+                      onPressed: () {
+                        _pagina--;
+                        _consultar();
+                      },
+                      child: const Text('Anterior'),
+                    ),
+                  Text(
+                    'Página $_pagina de ${r.totalPaginas} · até $_porPaginaAplicado leituras por página',
+                    style: TextStyle(color: c.textoSuave, fontSize: 13),
+                  ),
+                  if (r.temMaisPaginas)
+                    OutlinedButton(
+                      onPressed: () {
+                        _pagina++;
+                        _consultar();
+                      },
+                      child: const Text('Próxima'),
+                    ),
+                ],
               ),
-            ),
+            ],
           ),
-
-        if (_resultado.temMaisPaginas)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 16),
-            child: OutlinedButton(
-              onPressed: _carregando ? null : () => _filtrar(acrescentar: true),
-              child: const Text('Carregar mais leituras'),
-            ),
+        ),
+        SectionCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const TituloCartao('Alertas no período', espacoAbaixo: 6),
+              const TextoAuxiliar(
+                'Até 25 ocorrências recentes. O PDF inclui todos os alertas filtrados.',
+              ),
+              const SizedBox(height: 12),
+              if (r.alertas.isEmpty)
+                const TextoVazio('Nenhum alerta no período.')
+              else
+                TabelaDados(
+                  colunas: const [
+                    'Data',
+                    'Estoque / sensor',
+                    'Mensagem',
+                    'Gravidade / status',
+                  ],
+                  linhas: [
+                    for (final a in r.alertas)
+                      [
+                        Text(_dataHora.format(a.criadoEm)),
+                        Text('${a.estoqueNome ?? ''} / ${a.sensorNome ?? ''}'),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 320),
+                          child: Text(a.mensagem),
+                        ),
+                        Text('${a.severidade.label} / ${a.status.label}'),
+                      ],
+                  ],
+                ),
+            ],
           ),
-        NavRodape(
-          links: [
-            NavRodapeLink('← Voltar ao painel', () => context.go('/painel')),
-          ],
         ),
       ],
-    );
-  }
-}
-
-/// Campo que exibe uma data e abre o calendário ao ser tocado.
-class _CampoData extends StatelessWidget {
-  const _CampoData({
-    required this.rotulo,
-    required this.texto,
-    required this.aoTocar,
-  });
-
-  final String rotulo;
-  final String texto;
-  final VoidCallback aoTocar;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.cores;
-    return Semantics(
-      button: true,
-      hint: 'Toque para alterar a data',
-      child: InkWell(
-        onTap: aoTocar,
-        borderRadius: BorderRadius.circular(8),
-        child: InputDecorator(
-          decoration: InputDecoration(
-            labelText: rotulo,
-            floatingLabelBehavior: FloatingLabelBehavior.always,
-            suffixIcon: Icon(
-              Icons.calendar_today_outlined,
-              size: 17,
-              color: c.textoSuave,
-            ),
-          ),
-          child: Text(texto, style: TextStyle(color: c.texto)),
-        ),
-      ),
     );
   }
 }

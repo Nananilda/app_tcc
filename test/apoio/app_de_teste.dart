@@ -76,7 +76,7 @@ Future<void> entrar(
   final campos = find.byType(TextFormField);
   await tester.enterText(campos.at(0), login);
   await tester.enterText(campos.at(1), senha);
-  await tester.tap(find.text('AUTENTICAR ACESSO'));
+  await tester.tap(find.text('Entrar'));
   await tester.pumpAndSettle();
 }
 

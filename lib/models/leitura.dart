@@ -1,6 +1,8 @@
+import 'alerta.dart';
+import 'painel.dart';
 import 'sensor.dart';
 
-/// Uma leitura pontual de um sensor, usada nos gráficos e relatórios.
+/// Uma leitura de um sensor (ou a média de um intervalo, nos gráficos).
 /// Equivale às linhas da tabela `leitura_sensor` (o tipo vem do JOIN com `sensores`).
 class Leitura {
   final TipoSensor sensorTipo;
@@ -14,7 +16,7 @@ class Leitura {
   final int estoqueId;
   final String? estoqueNome;
 
-  /// `normal`, `atencao` ou `critico` (só no relatório).
+  /// `normal`, `atencao` ou `critico` (no relatório).
   final String? situacao;
 
   /// Origem do dado: `sensor`, `manual`, `demonstracao` ou `nao_informada`.
@@ -23,6 +25,12 @@ class Leitura {
   /// Passou mais de 2x o prazo de comunicação do sensor desde o ponto
   /// anterior: NÃO ligar este ponto ao anterior no gráfico.
   final bool lacunaAntes;
+
+  /// Quantidade de leituras resumidas neste ponto (> 1 = média do intervalo).
+  final int amostras;
+
+  /// Limites vigentes no momento da leitura (o histórico guarda os limites).
+  final LimitesDoSensor limites;
 
   const Leitura({
     required this.sensorTipo,
@@ -35,14 +43,18 @@ class Leitura {
     this.situacao,
     this.origem,
     this.lacunaAntes = false,
+    this.amostras = 1,
+    this.limites = const LimitesDoSensor(),
   });
+
+  bool get media => amostras > 1;
 
   factory Leitura.fromJson(Map<String, dynamic> json) {
     return Leitura(
-      sensorTipo: TipoSensor.porChave(json['sensor_tipo'] as String),
+      sensorTipo: TipoSensor.porChave(json['sensor_tipo'] as String?),
       sensorNome: json['sensor_nome'] as String?,
-      valor: double.parse(json['valor'].toString()),
-      lidoEm: DateTime.parse(json['lido_em'] as String),
+      valor: double.tryParse('${json['valor']}') ?? 0,
+      lidoEm: DateTime.tryParse('${json['lido_em']}') ?? DateTime.now(),
       sensorId: int.tryParse('${json['sensor_id'] ?? 0}') ?? 0,
       estoqueId: int.tryParse('${json['estoque_id'] ?? 0}') ?? 0,
       estoqueNome: json['estoque_nome'] as String?,
@@ -52,6 +64,8 @@ class Leitura {
           json['lacuna_antes'] == true ||
           json['lacuna_antes'] == 1 ||
           json['lacuna_antes'] == '1',
+      amostras: int.tryParse('${json['amostras'] ?? 1}') ?? 1,
+      limites: LimitesDoSensor.fromJson(json),
     );
   }
 }
@@ -83,10 +97,11 @@ class LacunaLeitura {
   );
 }
 
-/// Série de um tipo de sensor para o gráfico de linha.
+/// Série de um tipo de medição para o gráfico de linha (api/leituras.php).
 /// [total] é a quantidade de leituras brutas que formam os [pontos]
 /// (a API agrupa leituras muito frequentes em médias por intervalo).
 class SerieLeituras {
+  final TipoSensor tipo;
   final List<Leitura> pontos;
   final int total;
   final List<LacunaLeitura> lacunas;
@@ -94,15 +109,20 @@ class SerieLeituras {
   /// IDs dos sensores cujo último dado está vencido (fora do prazo).
   final List<int> sensoresDesatualizados;
 
+  /// Leitura atual de cada sensor do tipo (mesmo fora do período).
+  final List<ValorAtual> atuais;
+
   /// Janela de tempo consultada (início e fim), quando informada.
   final DateTime? janelaInicio;
   final DateTime? janelaFim;
 
   const SerieLeituras({
+    this.tipo = TipoSensor.temperatura,
     required this.pontos,
     required this.total,
     this.lacunas = const [],
     this.sensoresDesatualizados = const [],
+    this.atuais = const [],
     this.janelaInicio,
     this.janelaFim,
   });
@@ -118,6 +138,11 @@ class SerieLeituras {
     }
     return mapa;
   }
+
+  /// Horário do ponto mais recente (nulo sem pontos).
+  DateTime? get ultima => pontos.isEmpty
+      ? null
+      : pontos.map((p) => p.lidoEm).reduce((a, b) => a.isAfter(b) ? a : b);
 
   static const vazia = SerieLeituras(pontos: [], total: 0);
 }
@@ -145,11 +170,11 @@ class ResumoSensor {
 
   factory ResumoSensor.fromJson(Map<String, dynamic> json) {
     return ResumoSensor(
-      tipo: TipoSensor.porChave(json['sensor_tipo'] as String),
-      total: int.parse(json['total'].toString()),
-      media: double.parse(json['media'].toString()),
-      minimo: double.parse(json['minimo'].toString()),
-      maximo: double.parse(json['maximo'].toString()),
+      tipo: TipoSensor.porChave(json['sensor_tipo'] as String?),
+      total: int.tryParse('${json['total']}') ?? 0,
+      media: double.tryParse('${json['media']}') ?? 0,
+      minimo: double.tryParse('${json['minimo']}') ?? 0,
+      maximo: double.tryParse('${json['maximo']}') ?? 0,
       foraLimites: int.tryParse('${json['fora_limites'] ?? 0}') ?? 0,
     );
   }
@@ -159,6 +184,9 @@ class ResumoSensor {
 class RelatorioResultado {
   final List<Leitura> leituras;
   final List<ResumoSensor> resumo;
+
+  /// Alertas do período (até 25 na consulta paginada; o PDF traz todos).
+  final List<Alerta> alertas;
 
   /// Total de leituras da consulta INTEIRA (a lista traz só a página atual).
   final int total;
@@ -173,6 +201,7 @@ class RelatorioResultado {
   const RelatorioResultado({
     required this.leituras,
     required this.resumo,
+    this.alertas = const [],
     this.total = 0,
     this.totalAlertas = 0,
     this.pagina = 1,
@@ -181,6 +210,7 @@ class RelatorioResultado {
   });
 
   bool get temMaisPaginas => pagina * porPagina < total;
+  int get totalPaginas => total == 0 ? 1 : (total / porPagina).ceil();
 
   static const vazio = RelatorioResultado(leituras: [], resumo: []);
 }

@@ -1,444 +1,405 @@
-import 'package:app_tcc/models/alerta.dart';
-import 'package:app_tcc/models/estoque.dart';
-import 'package:app_tcc/models/sensor.dart';
-import 'package:app_tcc/widgets/campo_selecao.dart';
-import 'package:app_tcc/widgets/tabela_dados.dart';
-import 'package:fl_chart/fl_chart.dart';
+import 'package:app_tcc/widgets/grafico_serie.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
 import 'apoio/app_de_teste.dart';
 
-/// Telas de dados (alertas, sensores, gráficos e relatório) funcionando contra
-/// o servidor simulado, em janela de computador e de celular.
+/// Telas de dados com o servidor simulado: monitoramento, alertas (filtros,
+/// atendimento e exportação), novo alerta, relatórios, sensores e estoques —
+/// no computador e no celular, nos temas claro e escuro.
 void main() {
   setUpAll(carregarFontesDoApp);
 
-  /// Entra com [login] e abre [destino] (rota do app).
-  Future<AppDeTeste> abrir(
-    WidgetTester tester,
-    String login,
-    String destino, {
-    Size? tamanho,
+  Future<AppDeTeste> abrirLogado(
+    WidgetTester tester, {
+    String login = 'admin',
+    Size tamanho = const Size(1280, 1000),
+    Brightness sistema = Brightness.light,
   }) async {
-    final app = await abrirApp(
-      tester,
-      tamanho: tamanho ?? const Size(1280, 1000),
-    );
+    final app = await abrirApp(tester, tamanho: tamanho, sistema: sistema);
     await entrar(tester, login);
-    GoRouter.of(tester.element(find.byType(Scaffold).first)).go(destino);
-    await tester.pumpAndSettle();
     return app;
   }
 
-  group('Alertas', () {
-    testWidgets('mostra a contagem de pendentes por severidade e o histórico', (
+  Future<void> irPara(WidgetTester tester, String rota) async {
+    GoRouter.of(tester.element(find.byType(Scaffold).first)).go(rota);
+    await tester.pumpAndSettle();
+  }
+
+  group('Monitoramento', () {
+    testWidgets('leituras atuais, gráfico por tipo e histórico completo', (
       tester,
     ) async {
-      await abrir(tester, 'admin', '/alertas');
+      final app = await abrirLogado(tester);
+      await tocar(tester, find.text('Gráficos de sensores'));
 
-      expect(find.text('Alertas dos Sensores'), findsOneWidget);
-      expect(find.text('Críticos'), findsOneWidget);
-      expect(find.text('Informativos'), findsOneWidget);
-      expect(find.byType(BarChart), findsOneWidget);
+      expect(find.text('Monitoramento'), findsWidgets);
+      expect(find.text('Atualização a cada 15 s'), findsOneWidget);
+      expect(find.text('Leituras atuais'), findsOneWidget);
+      expect(find.text('Sensor Estufa'), findsWidgets);
+      expect(find.text('25,5 °C'), findsOneWidget);
+      // Uma seção por tipo que tem sensor (temperatura e umidade), cada uma
+      // com gráfico e unidade próprios.
+      expect(find.text('Temperatura (°C)'), findsOneWidget);
+      expect(find.text('Umidade (%)'), findsOneWidget);
+      expect(find.byType(GraficoSerie), findsNWidgets(2));
+      expect(find.text('Tipos de medição exibidos'), findsOneWidget);
+      expect(find.text('Histórico completo'), findsOneWidget);
+      // Consulta um gráfico por tipo, com a janela padrão de 24 h.
+      final tipos = app.servidor
+          .chamadasA('leituras.php')
+          .map((c) => c.query['sensor'])
+          .toSet();
+      expect(tipos, {'temperatura', 'umidade', 'qualidade_ar', 'uv'});
 
-      expect(find.text('— Temperatura acima do limite'), findsOneWidget);
-      expect(
-        find.textContaining('41,50'),
-        findsOneWidget,
-      ); // número no formato brasileiro
-      expect(
-        find.textContaining('Resolvido'),
-        findsOneWidget,
-      ); // o informativo já resolvido
-      expect(tester.takeException(), isNull);
+      // Ocultar um tipo pelo filtro e recolher/expandir os gráficos.
+      await tocar(tester, find.widgetWithText(FilterChip, 'Umidade'));
+      expect(find.text('Umidade (%)'), findsNothing);
+      expect(find.byType(GraficoSerie), findsOneWidget);
+      await tocar(tester, find.text('Recolher todos'));
+      expect(find.byType(GraficoSerie), findsNothing);
+      await tocar(tester, find.text('Expandir todos'));
+      expect(find.byType(GraficoSerie), findsOneWidget);
     });
 
-    testWidgets('administrador resolve um alerta pendente', (tester) async {
-      final app = await abrir(tester, 'admin', '/alertas');
-      expect(find.text('Resolver'), findsNWidgets(2));
-
-      await tocar(tester, find.text('Resolver').first);
-      await tocar(tester, find.text('Marcar como resolvido'));
-
-      expect(find.text('Alerta marcado como resolvido.'), findsOneWidget);
-      expect(find.text('Resolver'), findsOneWidget);
+    testWidgets('aberto a partir de um sensor, já vem filtrado', (
+      tester,
+    ) async {
+      final app = await abrirLogado(tester);
+      await irPara(tester, '/graficos?sensor_id=1');
       expect(
-        app.servidor
-            .chamadasA('alertas.php')
-            .where((r) => r.metodo == 'POST')
-            .single
-            .corpo,
-        {'acao': 'resolver', 'alerta_id': 1, 'observacoes': ''},
+        app.servidor.chamadasA('leituras.php').last.query['sensor_id'],
+        '1',
       );
-    });
-
-    testWidgets('funcionário só consulta: sem botão de resolver', (
-      tester,
-    ) async {
-      await abrir(tester, 'maria.souza', '/alertas');
-
-      expect(find.text('— Temperatura acima do limite'), findsOneWidget);
-      expect(find.text('Resolver'), findsNothing);
-    });
-
-    testWidgets('só o administrador vê o botão "Adicionar alerta"', (
-      tester,
-    ) async {
-      await abrir(tester, 'admin', '/alertas');
-      expect(find.text('Adicionar alerta'), findsOneWidget);
-
-      await tocar(tester, find.text('Adicionar alerta'));
-      expect(find.text('Novo Alerta'), findsOneWidget);
-    });
-
-    testWidgets('funcionário não vê o botão nem entra em /alertas/novo', (
-      tester,
-    ) async {
-      await abrir(tester, 'maria.souza', '/alertas');
-      expect(find.text('Adicionar alerta'), findsNothing);
-
-      GoRouter.of(
-        tester.element(find.byType(Scaffold).first),
-      ).go('/alertas/novo');
-      await tester.pumpAndSettle();
-      expect(find.text('Novo Alerta'), findsNothing); // voltou para /alertas
-      expect(find.text('Alertas dos Sensores'), findsOneWidget);
-    });
-
-    testWidgets('cabe em celular nos dois temas', (tester) async {
-      await abrir(tester, 'admin', '/alertas', tamanho: const Size(360, 780));
-      expect(tester.takeException(), isNull);
-
-      await tester.tap(find.byTooltip('Mudar para o tema escuro'));
-      await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull);
     });
   });
 
-  group('Novo alerta (somente administrador)', () {
-    testWidgets('mostra os formulários e a tabela de limites do servidor', (
-      tester,
-    ) async {
-      await abrir(tester, 'admin', '/alertas/novo');
+  group('Alertas', () {
+    testWidgets('contagem, cartões e detalhes da ocorrência', (tester) async {
+      await abrirLogado(tester);
+      await tocar(tester, find.text('Alertas').first);
 
-      expect(find.text('Adicionar alerta manualmente'), findsOneWidget);
+      expect(find.text('1'), findsWidgets);
+      expect(find.text('Crítico · ativos'), findsOneWidget);
+      expect(find.text('Atenção · ativos'), findsOneWidget);
+      expect(find.text('Informativo · ativos'), findsOneWidget);
       expect(
-        find.text('Alertas automáticos — registrar leitura'),
+        find.textContaining('alerta(s) crítico(s) ativo(s)'),
         findsOneWidget,
       );
-      expect(find.text('Limites dos alertas automáticos'), findsOneWidget);
-
-      // faixas formatadas a partir do JSON do servidor
-      expect(find.text('acima de 30 °C'), findsOneWidget);
-      expect(find.text('acima de 35 °C'), findsOneWidget);
-      expect(find.text('abaixo de 35% ou acima de 80%'), findsOneWidget);
+      expect(find.text('Requer atenção imediata'), findsOneWidget);
       expect(
-        find.text('abaixo de 1.000 hPa ou acima de 1.030 hPa'),
+        find.text('Registro manual, sem leitura associada.'),
         findsOneWidget,
       );
-      expect(find.text('acima de índice 8'), findsOneWidget);
-      expect(tester.takeException(), isNull);
+      expect(find.textContaining('Limite ultrapassado: 35 °C'), findsOneWidget);
+      expect(find.textContaining('Mostrando 1–3 de 3'), findsOneWidget);
+
+      await tocar(tester, find.text('Detalhes da ocorrência #2'));
+      expect(find.textContaining('Admin de Testes'), findsWidgets);
+      expect(find.text('Resolver alerta'), findsOneWidget);
     });
 
-    testWidgets('cria um alerta manual e limpa o formulário', (tester) async {
-      final app = await abrir(tester, 'admin', '/alertas/novo');
+    testWidgets('administrador reconhece e resolve um alerta', (tester) async {
+      final app = await abrirLogado(tester);
+      await tocar(tester, find.text('Alertas').first);
 
-      // sem preencher: o formulário não envia
-      await tocar(tester, find.text('Criar alerta'));
-      expect(find.text('Selecione o sensor.'), findsNWidgets(1));
-      expect(find.text('Mínimo 3 caracteres.'), findsOneWidget);
+      await tocar(tester, find.text('Detalhes da ocorrência #1'));
+      await tocar(tester, find.text('Reconhecer'));
+      expect(find.text('Alerta reconhecido.'), findsOneWidget);
+
+      await tocar(tester, find.text('Detalhes da ocorrência #1'));
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Observações (opcional)').first,
+        'Porta fechada.',
+      );
+      await tocar(tester, find.text('Resolver alerta').first);
+      expect(find.text('Alerta marcado como resolvido.'), findsOneWidget);
+      final corpo = app.servidor
+          .chamadasA('alertas.php')
+          .where((c) => c.metodo == 'POST')
+          .last
+          .corpo;
+      expect(corpo['observacoes'], 'Porta fechada.');
+    });
+
+    testWidgets('filtros e exportação usam a API', (tester) async {
+      final app = await abrirLogado(tester);
+      await tocar(tester, find.text('Alertas').first);
+
+      await tester.tap(find.text('Todas as opções').at(1)); // Gravidade
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Crítico').last);
+      await tester.pumpAndSettle();
+      await tocar(tester, find.text('Filtrar'));
       expect(
-        app.servidor.chamadasA('alertas.php').where((r) => r.metodo == 'POST'),
-        isEmpty,
+        app.servidor.chamadasA('alertas.php').last.query['severidade'],
+        'critico',
+      );
+      expect(find.textContaining('Mostrando 1–1 de 1'), findsOneWidget);
+
+      await tocar(tester, find.text('Baixar alertas em CSV'));
+      final exportacao = app.servidor.chamadasA('alertas.php').last.query;
+      expect(exportacao['formato'], 'csv');
+      expect(exportacao['severidade'], 'critico');
+    });
+
+    testWidgets('usuário comum consulta, mas não atende nem cria alertas', (
+      tester,
+    ) async {
+      await abrirLogado(tester, login: 'maria.souza');
+      await tocar(tester, find.text('Alertas').first);
+      expect(find.text('Adicionar alerta'), findsNothing);
+      await tocar(tester, find.text('Detalhes da ocorrência #1'));
+      expect(find.text('Reconhecer'), findsNothing);
+      expect(find.text('Resolver alerta'), findsNothing);
+    });
+  });
+
+  group('Novo alerta', () {
+    testWidgets('alerta manual volta à lista com a mensagem', (tester) async {
+      await abrirLogado(tester);
+      await tocar(tester, find.text('Alertas').first);
+      await tocar(tester, find.text('Adicionar alerta'));
+
+      expect(find.text('Adicionar alerta manualmente'), findsOneWidget);
+      expect(find.text('Limites dos alertas automáticos'), findsOneWidget);
+      expect(
+        find.text('acima de 30 °C'),
+        findsOneWidget,
+        reason: 'limite do Sensor Estufa',
       );
 
-      await tocar(tester, find.byType(CampoSelecao<int>).first);
-      await tocar(
-        tester,
-        find.text('Sensor Ruído Galpão — Ruído (inativo)').last,
+      await tester.tap(find.text('Selecione o sensor que gerará o alerta'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sensor Estufa · Galpão A').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Mensagem * (3 a 200 caracteres)'),
+        'Verificar a vedação',
       );
-      await tocar(tester, find.byType(CampoSelecao<Severidade>));
-      await tocar(tester, find.text('Crítico').last);
-      await digitar(tester, 'Valor medido (opcional)', '97,5');
-      await digitar(tester, 'Mensagem *', 'Manutenção da prensa amanhã');
       await tocar(tester, find.text('Criar alerta'));
 
       expect(find.text('Alerta criado com sucesso.'), findsOneWidget);
-      expect(
-        app.servidor
-            .chamadasA('alertas.php')
-            .where((r) => r.metodo == 'POST')
-            .single
-            .corpo,
-        {
-          'acao': 'criar',
-          'sensor_id': 2,
-          'severidade': 'critico',
-          'mensagem': 'Manutenção da prensa amanhã',
-          'valor': '97,5',
-        },
-      );
-      expect(
-        app.servidor.alertas.last['mensagem'],
-        'Manutenção da prensa amanhã',
-      );
-      // formulário limpo para o próximo
-      expect(find.text('Manutenção da prensa amanhã'), findsNothing);
-
-      // o novo alerta aparece na lista de alertas, pendente
-      GoRouter.of(tester.element(find.byType(Scaffold).first)).go('/alertas');
-      await tester.pumpAndSettle();
-      expect(find.text('— Manutenção da prensa amanhã'), findsOneWidget);
-      expect(find.text('Resolver'), findsNWidgets(3));
+      expect(find.text('Verificar a vedação'), findsOneWidget);
     });
 
-    testWidgets('registrar leitura acima do limite gera alerta automático', (
+    testWidgets('leitura acima do limite gera o alerta automático', (
       tester,
     ) async {
-      final app = await abrir(tester, 'admin', '/alertas/novo');
-
-      // só sensores ATIVOS na lista de leituras: abre e confere os itens
-      await tocar(tester, find.byType(CampoSelecao<int>).last);
-      expect(find.text('Sensor Ruído Galpão — Ruído (inativo)'), findsNothing);
-      await tocar(tester, find.text('Sensor Estufa — Temperatura').last);
-
-      await digitar(tester, 'Valor da leitura *', '38,2');
-      await tocar(tester, find.text('Registrar leitura'));
-
-      expect(
-        find.text(
-          'Leitura registrada. Alerta crítico gerado automaticamente: '
-          'Temperatura acima do limite crítico de 35 °C.',
-        ),
-        findsOneWidget,
-      );
-      expect(
-        app.servidor
-            .chamadasA('leituras.php')
-            .where((r) => r.metodo == 'POST')
-            .single
-            .corpo,
-        {'sensor_id': 1, 'valor': '38,2'},
-      );
-
-      // a mesma situação de novo: nenhum alerta repetido
-      await digitar(tester, 'Valor da leitura *', '39');
-      await tocar(tester, find.text('Registrar leitura'));
-      expect(
-        find.textContaining('Já existe um alerta crítico pendente'),
-        findsOneWidget,
-      );
-      expect(
-        app.servidor.alertas
-            .where((a) => a['severidade'] == 'critico' && a['resolvido'] == 0)
-            .length,
-        2,
-      );
-
-      // leitura normal: só confirma
-      await digitar(tester, 'Valor da leitura *', '22');
-      await tocar(tester, find.text('Registrar leitura'));
-      expect(find.text('Leitura registrada.'), findsOneWidget);
-    });
-
-    testWidgets('erros do servidor aparecem no cartão do formulário', (
-      tester,
-    ) async {
-      await abrir(tester, 'admin', '/alertas/novo');
-
-      await tocar(tester, find.byType(CampoSelecao<int>).last);
-      await tocar(tester, find.text('Sensor Estufa — Temperatura').last);
-      await digitar(tester, 'Valor da leitura *', 'quente');
-      await tocar(tester, find.text('Registrar leitura'));
-      expect(
-        find.text('Informe o valor da leitura como um número (ex.: 36,5).'),
-        findsOneWidget,
-      );
-    });
-
-    testWidgets('cabe em celular nos dois temas', (tester) async {
-      await abrir(
-        tester,
-        'admin',
-        '/alertas/novo',
-        tamanho: const Size(360, 780),
-      );
-      expect(tester.takeException(), isNull);
-
-      await tester.tap(find.byTooltip('Mudar para o tema escuro'));
+      await abrirLogado(tester);
+      await irPara(tester, '/alertas/novo');
+      await tester.tap(find.text('Selecione o sensor que receberá a leitura'));
       await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull);
+      await tester.tap(find.text('Sensor Estufa · Galpão A').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Valor da leitura *'),
+        '36,5',
+      );
+      await tocar(tester, find.text('Registrar leitura'));
+      expect(find.textContaining('Consulte o alerta gerado'), findsOneWidget);
     });
+  });
+
+  testWidgets('Relatórios: resumo, gráficos, histórico e alertas do período', (
+    tester,
+  ) async {
+    final app = await abrirLogado(tester);
+    await tocar(tester, find.text('Relatórios'));
+
+    expect(find.text('Resumo estatístico'), findsOneWidget);
+    expect(
+      find.textContaining('2 leituras · 1 alertas · 10,0 minutos'),
+      findsOneWidget,
+    );
+    expect(find.text('28,25'), findsOneWidget);
+    expect(find.text('Temperatura no período'), findsOneWidget);
+    expect(find.text('Histórico de leituras'), findsOneWidget);
+    expect(find.text('Alertas no período'), findsOneWidget);
+    expect(
+      find.text('Registro manual'),
+      findsOneWidget,
+      reason: 'origem do dado',
+    );
+    expect(
+      app.servidor.chamadasA('relatorio.php').first.query['por_pagina'],
+      '25',
+    );
+
+    await tocar(tester, find.text('Baixar PDF'));
+    expect(
+      app.servidor.chamadasA('relatorio.php').last.query['formato'],
+      'pdf',
+    );
   });
 
   group('Sensores', () {
-    testWidgets(
-      'a consulta lista os sensores e só o administrador vê o link da gestão',
-      (tester) async {
-        await abrir(tester, 'admin', '/sensores/listar');
-
-        expect(find.text('Consulta de Sensores'), findsOneWidget);
-        expect(find.byType(TabelaDados), findsOneWidget);
-        expect(find.text('Sensor Estufa'), findsOneWidget);
-        expect(find.text('Estufa 1'), findsOneWidget);
-        expect(find.text('Ruído'), findsOneWidget);
-        expect(find.text('—'), findsOneWidget); // sensor sem localização
-        expect(
-          find.textContaining(
-            'acesse a Gestão de Sensores',
-            findRichText: true,
-          ),
-          findsOneWidget,
-        );
-      },
-    );
-
-    testWidgets('funcionário vê a lista, sem link para a gestão', (
+    testWidgets('consulta com última leitura e detalhes do sensor', (
       tester,
     ) async {
-      await abrir(tester, 'maria.souza', '/sensores/listar');
+      await abrirLogado(tester, login: 'maria.souza');
+      await tocar(tester, find.text('Consulta de sensores'));
 
-      expect(find.text('Sensor Estufa'), findsOneWidget);
+      expect(find.text('Última leitura'), findsOneWidget);
+      expect(find.text('25,5 °C'), findsOneWidget);
       expect(
-        find.textContaining('Gestão de Sensores', findRichText: true),
+        find.text('Cadastrar sensor'),
         findsNothing,
+        reason: 'consulta é só leitura',
       );
-      expect(
-        find.text('Lista somente leitura dos sensores cadastrados.'),
-        findsOneWidget,
-      );
+      expect(find.text('Editar'), findsNothing);
+
+      await tocar(tester, find.text('Detalhes').first);
+      expect(find.text('Identificação'), findsOneWidget);
+      expect(find.text('Comunicação'), findsOneWidget);
+      expect(find.text('Limites ambientais'), findsOneWidget);
+      expect(find.text('Superior: 35 °C'), findsOneWidget);
+      expect(find.text('Histórico ambiental'), findsOneWidget);
+      expect(find.text('Leituras registradas'), findsOneWidget);
+      expect(find.text('Editar sensor'), findsNothing);
     });
 
-    testWidgets('funcionário que abre a gestão é levado à consulta', (
+    testWidgets('gestão: cadastra sensor com validação e volta à lista', (
       tester,
     ) async {
-      await abrir(tester, 'maria.souza', '/sensores/gestao');
+      final app = await abrirLogado(tester);
+      await tocar(tester, find.text('Gestão de sensores'));
+      await tocar(tester, find.text('Cadastrar sensor'));
+      expect(find.text('Limites ambientais'), findsOneWidget);
 
-      expect(find.text('Consulta de Sensores'), findsOneWidget);
-      expect(find.text('Adicionar Novo Sensor'), findsNothing);
-    });
+      await tocar(tester, find.text('Salvar sensor'));
+      expect(find.text('Selecione o tipo do sensor.'), findsOneWidget);
+      expect(find.text('Selecione o estoque do sensor.'), findsOneWidget);
 
-    testWidgets('gestão: valida o formulário, cadastra e alterna o status', (
-      tester,
-    ) async {
-      final app = await abrir(tester, 'admin', '/sensores/gestao');
-      expect(find.text('Adicionar Novo Sensor'), findsOneWidget);
-
-      // formulário vazio
-      await tocar(tester, find.text('Cadastrar Sensor'));
-      expect(find.text('Mínimo 3 caracteres.'), findsOneWidget);
-      expect(find.text('Selecione um tipo.'), findsOneWidget);
-      expect(find.text('Selecione o estoque.'), findsOneWidget);
-      expect(app.servidor.sensores, hasLength(2));
-
-      // preenchido
-      await digitar(tester, 'Nome do sensor', 'Sensor Pátio');
-      await digitar(tester, 'Localização', 'Pátio externo');
-      await tocar(tester, find.byType(CampoSelecao<TipoSensor>));
-      await tocar(tester, find.text('Umidade').last);
-      await tocar(tester, find.byType(CampoSelecao<Estoque>));
-      await tocar(tester, find.text('Galpão A').last);
-      await tocar(tester, find.text('Cadastrar Sensor'));
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Nome *'),
+        'Sensor UV Doca',
+      );
+      await tester.tap(find.text('Selecione o tipo'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('UV (índice)').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Selecione o estoque'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Galpão A').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Atenção superior'),
+        '6',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Crítico superior'),
+        '8',
+      );
+      await tocar(tester, find.text('Salvar sensor'));
 
       expect(find.text('Sensor cadastrado com sucesso!'), findsOneWidget);
-      expect(app.servidor.sensores.last['nome'], 'Sensor Pátio');
-      expect(app.servidor.sensores.last['tipo'], 'umidade');
-      expect(find.text('Sensor Pátio'), findsOneWidget); // já aparece na tabela
-
-      // alterna: o "Sensor Ruído Galpão" estava inativo
-      await tocar(tester, find.widgetWithText(OutlinedButton, 'Ativar'));
-      expect(app.servidor.sensores[1]['status'], 'ativo');
-      expect(find.text('Status do sensor atualizado.'), findsOneWidget);
+      expect(find.text('Sensor UV Doca'), findsOneWidget);
+      final corpo = app.servidor
+          .chamadasA('sensores.php')
+          .where((c) => c.metodo == 'POST')
+          .last
+          .corpo;
+      expect(corpo['tipo'], 'uv');
+      expect(corpo['limite_atencao_max'], 6);
     });
-  });
 
-  group('Gráficos', () {
-    testWidgets(
-      'desenha a série de leituras e troca de sensor consultando de novo',
-      (tester) async {
-        final app = await abrir(tester, 'admin', '/graficos');
-
-        expect(find.text('Gráficos de Sensores'), findsOneWidget);
-        expect(find.text('Temperatura — últimas 24 h'), findsOneWidget);
-        expect(find.byType(LineChart), findsOneWidget);
-        expect(find.text('Total de leituras: 144'), findsOneWidget);
-        expect(app.servidor.chamadasA('leituras.php').last.query, {
-          'sensor': 'temperatura',
-          'horas': '24',
-        });
-
-        // troca o sensor
-        await tocar(tester, find.text('Temperatura (°C)'));
-        await tocar(tester, find.text('Ruído (dB)').last);
-        expect(find.text('Ruído — últimas 24 h'), findsOneWidget);
-        expect(
-          app.servidor.chamadasA('leituras.php').last.query['sensor'],
-          'ruido',
-        );
-
-        // troca o período
-        await tocar(tester, find.text('24 h').first);
-        await tocar(tester, find.text('7 dias').last);
-        expect(find.text('Ruído — últimos 7 dias'), findsOneWidget);
-        expect(
-          app.servidor.chamadasA('leituras.php').last.query['horas'],
-          '168',
-        );
-        expect(tester.takeException(), isNull);
-      },
-    );
-
-    testWidgets('cabe em celular, tema escuro', (tester) async {
-      await abrir(
-        tester,
-        'maria.souza',
-        '/graficos',
-        tamanho: const Size(360, 780),
-      );
-      await tester.tap(find.byTooltip('Mudar para o tema escuro'));
-      await tester.pumpAndSettle();
-
-      expect(find.byType(LineChart), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
-  });
-
-  group('Relatório', () {
-    testWidgets('carrega ao abrir, mostra resumo e leituras e aplica filtros', (
+    testWidgets('gestão: desativa com confirmação em duas etapas', (
       tester,
     ) async {
-      final app = await abrir(tester, 'admin', '/relatorios');
-
-      expect(find.text('Relatório de Qualidade Ambiental'), findsOneWidget);
-      expect(find.text('Resumo do período'), findsOneWidget);
-      expect(find.text('24,75'), findsOneWidget); // média com vírgula decimal
-      expect(find.text('(2 registros)'), findsOneWidget);
-      expect(
-        find.text('25,50'),
-        findsNWidgets(2),
-      ); // máximo do resumo + a leitura da tabela
-
-      // filtro por valor mínimo
-      await tester.enterText(find.widgetWithText(TextField, '').first, '20');
-      await tocar(tester, find.text('Filtrar'));
-      final consulta = app.servidor.chamadasA('relatorio.php').last.query;
-      expect(consulta['sensor'], '');
-      expect(consulta['data_ini'], matches(RegExp(r'^\d{4}-\d{2}-\d{2}$')));
-      expect(consulta['data_fim'], matches(RegExp(r'^\d{4}-\d{2}-\d{2}$')));
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('cabe em celular', (tester) async {
-      await abrir(
+      final app = await abrirLogado(tester);
+      await irPara(tester, '/sensores/gestao');
+      await tocar(tester, find.text('Desativar').first);
+      await tocar(
         tester,
-        'admin',
-        '/relatorios',
-        tamanho: const Size(360, 780),
+        find.widgetWithText(OutlinedButton, 'Desativar sensor'),
       );
-      expect(find.text('Resumo do período'), findsOneWidget);
-      expect(tester.takeException(), isNull);
+      expect(
+        find.textContaining('O recebimento de dados será interrompido'),
+        findsOneWidget,
+      );
+      await tocar(tester, find.text('Confirmar desativação'));
+      expect(find.text('Status do sensor atualizado.'), findsOneWidget);
+      expect(
+        app.servidor
+            .chamadasA('sensores.php')
+            .where((c) => c.metodo == 'POST')
+            .last
+            .corpo['novo_status'],
+        'inativo',
+      );
     });
+  });
+
+  group('Estoques', () {
+    testWidgets('cartões com os três estados e detalhes do estoque', (
+      tester,
+    ) async {
+      await abrirLogado(tester);
+      await tocar(tester, find.text('Gestão de estoques'));
+
+      expect(find.text('Galpão A'), findsOneWidget);
+      expect(find.text('Condição ambiental'), findsNWidgets(2));
+      expect(find.text('Comunicação parcial'), findsOneWidget);
+      expect(
+        find.text('Nenhum sensor cadastrado neste estoque.'),
+        findsOneWidget,
+      );
+
+      await tocar(tester, find.text('Ver detalhes').first);
+      expect(find.text('Estado do estoque'), findsOneWidget);
+      expect(find.text('Sensores e leituras atuais'), findsOneWidget);
+      expect(find.text('Sensores do estoque'), findsOneWidget);
+      expect(find.text('Histórico ambiental'), findsOneWidget);
+    });
+
+    testWidgets('edita e volta aos detalhes com a mensagem', (tester) async {
+      await abrirLogado(tester);
+      await irPara(tester, '/estoques/1');
+      await tocar(tester, find.text('Editar estoque'));
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Nome *'),
+        'Galpão Principal',
+      );
+      await tocar(tester, find.text('Salvar estoque'));
+      expect(find.text('Estoque salvo com sucesso.'), findsOneWidget);
+      expect(find.text('Galpão Principal'), findsWidgets);
+    });
+  });
+
+  group('Celular e tema escuro', () {
+    for (final (largura, escuro) in [
+      (390.0, false),
+      (390.0, true),
+      (1280.0, true),
+    ]) {
+      testWidgets(
+        'telas de dados sem estouro (${largura.toInt()} px, ${escuro ? 'escuro' : 'claro'})',
+        (tester) async {
+          await abrirLogado(
+            tester,
+            tamanho: Size(largura, largura < 500 ? 844 : 1000),
+            sistema: escuro ? Brightness.dark : Brightness.light,
+          );
+          for (final rota in [
+            '/graficos',
+            '/alertas',
+            '/alertas/novo',
+            '/relatorios',
+            '/sensores/gestao',
+            '/sensores/1',
+            '/sensores/1/editar',
+            '/estoques',
+            '/estoques/1',
+            '/estoques/1/editar',
+          ]) {
+            await irPara(tester, rota);
+            expect(tester.takeException(), isNull, reason: rota);
+          }
+        },
+      );
+    }
   });
 }
